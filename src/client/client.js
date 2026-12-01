@@ -94,6 +94,10 @@ define([
             nodeSetterFunctions,
             coreLibraryFunctions,
             serverRequests,
+            loadQueue = [],
+            loadQueueRunning = false,
+            loadQueueDraining = false,
+            loadQueueGeneration = 0,
             ROOT_PATH = '';
             //addOnFunctions = new AddOn(state, storage, logger, gmeConfig),
 
@@ -396,9 +400,83 @@ define([
             return merged;
         }
 
+        function drainLoadQueue() {
+            var entry,
+                finishTask;
+
+            if (loadQueueDraining || loadQueueRunning) {
+                return;
+            }
+            loadQueueDraining = true;
+
+            function makeFinish(generation) {
+                var finished = false;
+                return function () {
+                    if (finished || generation !== loadQueueGeneration) {
+                        return;
+                    }
+                    finished = true;
+                    loadQueueRunning = false;
+                    if (!loadQueueDraining) {
+                        drainLoadQueue();
+                    }
+                };
+            }
+
+            while (!loadQueueRunning && loadQueue.length > 0) {
+                entry = loadQueue.shift();
+                if (entry.generation !== loadQueueGeneration) {
+                    continue;
+                }
+                loadQueueRunning = true;
+                finishTask = makeFinish(entry.generation);
+                try {
+                    entry.task(finishTask);
+                } catch (err) {
+                    logger.error('Queued client load task threw synchronously', err);
+                    finishTask();
+                }
+            }
+
+            loadQueueDraining = false;
+        }
+
+        function enqueueLoadTask(task) {
+            loadQueue.push({
+                generation: loadQueueGeneration,
+                task: task
+            });
+            drainLoadQueue();
+        }
+
         function loadCumulativePatterns(core, project, rootHash, mergedPatterns, nodesSoFar, callback) {
             var rootNode,
-                rootPaths;
+                rootPaths,
+                cacheLimit = (gmeConfig && gmeConfig.storage &&
+                    typeof gmeConfig.storage.cache === 'number' && gmeConfig.storage.cache > 0) ?
+                    gmeConfig.storage.cache : 2000,
+                chunkSize = Math.max(1, Math.min(250, Math.floor(cacheLimit / 4)));
+
+            function forEachChunk(items, size, iteratee, done) {
+                var offset = 0;
+
+                function next(err) {
+                    var chunk;
+                    if (err) {
+                        done(err);
+                        return;
+                    }
+                    if (offset >= items.length) {
+                        done(null);
+                        return;
+                    }
+                    chunk = items.slice(offset, offset + size);
+                    offset += size;
+                    iteratee(chunk, next);
+                }
+
+                next(null);
+            }
 
             function prefetchPaths(paths, done) {
                 var seen = {},
@@ -426,8 +504,6 @@ define([
             function loadNodesByPath(paths, done) {
                 var seen = {},
                     toLoad = [],
-                    remaining,
-                    error = null,
                     i,
                     p;
 
@@ -444,15 +520,18 @@ define([
                     return;
                 }
 
-                prefetchPaths(toLoad, function (prefetchErr) {
-                    if (prefetchErr) {
-                        done(prefetchErr);
-                        return;
-                    }
+                forEachChunk(toLoad, chunkSize, function (chunk, next) {
+                    prefetchPaths(chunk, function (prefetchErr) {
+                        var remaining = chunk.length,
+                            error = null,
+                            j;
 
-                    remaining = toLoad.length;
-                    for (i = 0; i < toLoad.length; i += 1) {
-                        core.loadByPath(rootNode, toLoad[i], function (err, node) {
+                        if (prefetchErr) {
+                            next(prefetchErr);
+                            return;
+                        }
+
+                        function onLoaded(err, node) {
                             var nodePath;
                             if (err) {
                                 error = error || err;
@@ -466,11 +545,15 @@ define([
                             }
                             remaining -= 1;
                             if (remaining === 0) {
-                                done(error);
+                                next(error);
                             }
-                        });
-                    }
-                });
+                        }
+
+                        for (j = 0; j < chunk.length; j += 1) {
+                            core.loadByPath(rootNode, chunk[j], onLoaded);
+                        }
+                    });
+                }, done);
             }
 
             function loadChildrenWave(frontier, done) {
@@ -478,8 +561,6 @@ define([
                     missingChildren = {},
                     missingChildPaths = [],
                     nextFrontier = {},
-                    remaining,
-                    error = null,
                     i,
                     j,
                     p,
@@ -529,17 +610,19 @@ define([
                     return;
                 }
 
-                prefetchPaths(missingChildPaths, function (prefetchErr) {
-                    var item;
-                    if (prefetchErr) {
-                        done(prefetchErr);
-                        return;
-                    }
+                forEachChunk(missingChildPaths, chunkSize, function (chunk, next) {
+                    prefetchPaths(chunk, function (prefetchErr) {
+                        var remaining = chunk.length,
+                            error = null,
+                            item,
+                            k;
 
-                    remaining = missingChildPaths.length;
-                    for (i = 0; i < missingChildPaths.length; i += 1) {
-                        item = missingChildren[missingChildPaths[i]];
-                        core.loadChild(item.parentNode, item.relid, function (err, child) {
+                        if (prefetchErr) {
+                            next(prefetchErr);
+                            return;
+                        }
+
+                        function onChildLoaded(err, child) {
                             var childPath;
                             if (err) {
                                 error = error || err;
@@ -553,13 +636,20 @@ define([
                             }
                             remaining -= 1;
                             if (remaining === 0) {
-                                if (error) {
-                                    done(error);
-                                } else {
-                                    loadChildrenWave(nextFrontier, done);
-                                }
+                                next(error);
                             }
-                        });
+                        }
+
+                        for (k = 0; k < chunk.length; k += 1) {
+                            item = missingChildren[chunk[k]];
+                            core.loadChild(item.parentNode, item.relid, onChildLoaded);
+                        }
+                    });
+                }, function (chunkErr) {
+                    if (chunkErr) {
+                        done(chunkErr);
+                    } else {
+                        loadChildrenWave(nextFrontier, done);
                     }
                 });
             }
@@ -745,79 +835,95 @@ define([
             //console.timeEnd('switchStates');
         }
 
-        function loadingPatternFinished(err) {
-            state.loadingStatus = state.loadingStatus || err;
-            state.ongoingLoadPatternsCounter -= 1;
-
-            if (canSwitchStates()) {
-                switchStates();
-            }
-        }
-
         function loading(newRootHash, newCommitHash, changedNodes, callback) {
-            var i,
-                userIds,
-                patternMaps = [],
-                mergedPatterns;
+            enqueueLoadTask(function (done) {
+                var i,
+                    userIds,
+                    patternMaps = [],
+                    mergedPatterns;
 
-            if (state.ongoingLoadPatternsCounter !== 0) {
-                callback(new Error('at the start of loading counter should bee zero!!! [' +
-                    state.ongoingLoadPatternsCounter + ']'));
-                return;
-            }
-
-            state.loadingStatus = null;
-            state.loadNodes = {};
-            state.loading.rootHash = newRootHash;
-            state.loading.commitHash = newCommitHash;
-            state.loading.next = callback;
-            state.loading.changedNodes = changedNodes;
-
-            state.core.loadRoot(state.loading.rootHash, function (err, root) {
-                if (err) {
-                    state.loading.next(err);
+                if (!state.core || !state.project) {
+                    callback(null, true);
+                    done();
                     return;
                 }
 
-                state.inLoading = true;
-                state.loadNodes[state.core.getPath(root)] = {
-                    node: root
-                };
-
-                // Merge active and pending pattern maps before clearing async boundaries.
-                userIds = Object.keys(state.users);
-                for (i = 0; i < userIds.length; i += 1) {
-                    if (state.users[userIds[i]].PATTERNS) {
-                        patternMaps.push(copy(state.users[userIds[i]].PATTERNS));
-                    }
-                }
-                userIds = Object.keys(state.pendingTerritoryUpdatePatterns);
-                for (i = 0; i < userIds.length; i += 1) {
-                    if (state.pendingTerritoryUpdatePatterns[userIds[i]]) {
-                        patternMaps.push(copy(state.pendingTerritoryUpdatePatterns[userIds[i]]));
-                    }
-                }
-
-                mergedPatterns = mergePatterns(patternMaps);
-
-                //empty load check
-                if (Object.keys(mergedPatterns).length === 0) {
-                    if (canSwitchStates()) {
-                        switchStates();
-                        reLaunchUsers();
-                    }
+                if (state.ongoingLoadPatternsCounter !== 0) {
+                    callback(new Error('at the start of loading counter should bee zero!!! [' +
+                        state.ongoingLoadPatternsCounter + ']'));
+                    done();
                     return;
                 }
 
-                state.ongoingLoadPatternsCounter = 1;
-                loadCumulativePatterns(
-                    state.core,
-                    state.project,
-                    state.loading.rootHash,
-                    mergedPatterns,
-                    state.loadNodes,
-                    loadingPatternFinished
-                );
+                state.loadingStatus = null;
+                state.loadNodes = {};
+                state.loading.rootHash = newRootHash;
+                state.loading.commitHash = newCommitHash;
+                state.loading.next = callback;
+                state.loading.changedNodes = changedNodes;
+
+                state.core.loadRoot(state.loading.rootHash, function (err, root) {
+                    if (err) {
+                        state.loading.next(err);
+                        done();
+                        return;
+                    }
+
+                    if (!state.core || !state.project) {
+                        state.loading.next(null, true);
+                        done();
+                        return;
+                    }
+
+                    state.inLoading = true;
+                    state.loadNodes[state.core.getPath(root)] = {
+                        node: root
+                    };
+
+                    // Merge active and pending pattern maps before starting wave loads.
+                    userIds = Object.keys(state.users);
+                    for (i = 0; i < userIds.length; i += 1) {
+                        if (state.users[userIds[i]].PATTERNS) {
+                            patternMaps.push(copy(state.users[userIds[i]].PATTERNS));
+                        }
+                    }
+                    userIds = Object.keys(state.pendingTerritoryUpdatePatterns);
+                    for (i = 0; i < userIds.length; i += 1) {
+                        if (state.pendingTerritoryUpdatePatterns[userIds[i]]) {
+                            patternMaps.push(copy(state.pendingTerritoryUpdatePatterns[userIds[i]]));
+                        }
+                    }
+
+                    mergedPatterns = mergePatterns(patternMaps);
+
+                    //empty load check
+                    if (Object.keys(mergedPatterns).length === 0) {
+                        if (canSwitchStates()) {
+                            switchStates();
+                            reLaunchUsers();
+                        }
+                        done();
+                        return;
+                    }
+
+                    state.ongoingLoadPatternsCounter = 1;
+                    loadCumulativePatterns(
+                        state.core,
+                        state.project,
+                        state.loading.rootHash,
+                        mergedPatterns,
+                        state.loadNodes,
+                        function (loadErr) {
+                            state.loadingStatus = state.loadingStatus || loadErr;
+                            state.ongoingLoadPatternsCounter -= 1;
+
+                            if (canSwitchStates()) {
+                                switchStates();
+                            }
+                            done();
+                        }
+                    );
+                });
             });
         }
 
@@ -1036,6 +1142,10 @@ define([
                 state.transactions.opened = 0;
                 state.transactions.callbacks = [];
                 state.msg = '';
+                loadQueue = [];
+                loadQueueRunning = false;
+                loadQueueDraining = false;
+                loadQueueGeneration += 1;
 
                 cleanUsersTerritories();
                 if (prevBranchName) {
@@ -2101,7 +2211,15 @@ define([
             ASSERT(fn);
             ASSERT(typeof fn === 'function');
             guid = guid || GUID();
-            state.users[guid] = {type: 'notused', UI: ui, PATTERNS: {}, PATHS: {}, SENDEVENTS: true, FN: fn};
+            state.users[guid] = {
+                type: 'notused',
+                UI: ui,
+                PATTERNS: {},
+                PATHS: {},
+                SENDEVENTS: true,
+                UPDATE_SEQ: 0,
+                FN: fn
+            };
             return guid;
         };
 
@@ -2117,76 +2235,69 @@ define([
         };
 
         this.updateTerritory = function (guid, patterns) {
-            var loadRequestCounter = 0,
-                updateRequestId = GUID(),
-                error = null,
-                keys = Object.keys(patterns || {}),
-                mergedPatterns,
-                patternLoaded = function (err) {
-                    error = error || err;
-                    if (--loadRequestCounter === 0) {
-                        delete state.pendingTerritoryUpdatePatterns[updateRequestId];
-                        _updateTerritoryAllDone(guid, patterns, error);
+            var patternsCopy = copy(patterns) || {},
+                keys = Object.keys(patternsCopy),
+                seq;
+
+            logger.debug('updatingTerritory', {
+                metadata: {
+                    userId: guid,
+                    patterns: patternsCopy
+                }
+            });
+
+            if (!state.users[guid]) {
+                return;
+            }
+
+            seq = (state.users[guid].UPDATE_SEQ || 0) + 1;
+            state.users[guid].UPDATE_SEQ = seq;
+
+            if (!state.nodes[ROOT_PATH] && !loadQueueRunning && loadQueue.length === 0) {
+                logger.debug('early updateTerritory for user[' + guid + ']. No loaded project state yet.');
+                state.users[guid].PATTERNS = patternsCopy;
+                return;
+            }
+
+            enqueueLoadTask(function (done) {
+                var mergedPatterns;
+
+                if (!state.users[guid] || state.users[guid].UPDATE_SEQ !== seq || !state.nodes[ROOT_PATH]) {
+                    done();
+                    return;
+                }
+
+                if (keys.length === 0) {
+                    _updateTerritoryAllDone(guid, patternsCopy, null);
+                    done();
+                    return;
+                }
+
+                mergedPatterns = mergePatterns([patternsCopy]);
+                state.ongoingTerritoryUpdateCounter += 1;
+
+                loadCumulativePatterns(
+                    state.core,
+                    state.project,
+                    state.rootHash,
+                    mergedPatterns,
+                    state.nodes,
+                    function (err) {
                         state.ongoingTerritoryUpdateCounter -= 1;
                         if (state.ongoingTerritoryUpdateCounter < 0) {
                             logger.error('patternLoaded callback have been called multiple times!!');
                             state.ongoingTerritoryUpdateCounter = 0; //FIXME
                         }
+                        if (state.users[guid] && state.users[guid].UPDATE_SEQ === seq) {
+                            _updateTerritoryAllDone(guid, patternsCopy, err);
+                        }
                         if (canSwitchStates()) {
                             switchStates();
                         }
+                        done();
                     }
-                };
-
-            logger.debug('updatingTerritory', {
-                metadata: {
-                    userId: guid,
-                    patterns: patterns
-                }
-            });
-
-            if (!state.nodes[ROOT_PATH]) {
-                if (state.users[guid]) {
-                    logger.debug('early updateTerritory for user[' + guid + ']. No loaded project state yet.');
-                    state.users[guid].PATTERNS = copy(patterns);
-                }
-                return;
-            }
-
-            //empty territory check
-            if (keys.length === 0) {
-                _updateTerritoryAllDone(guid, patterns, null);
-                return;
-            }
-
-            mergedPatterns = mergePatterns([patterns]);
-            state.ongoingTerritoryUpdateCounter += 1;
-
-            //first we have to set the internal counter as the actual load can get synchronous :(
-            loadRequestCounter = 1;
-
-            if (state.inLoading) {
-                state.ongoingLoadPatternsCounter += 1;
-                loadCumulativePatterns(
-                    state.core,
-                    state.project,
-                    state.loading.rootHash,
-                    mergedPatterns,
-                    state.loadNodes,
-                    loadingPatternFinished
                 );
-            } else {
-                //we should save the patterns to a pending directory
-                state.pendingTerritoryUpdatePatterns[updateRequestId] = patterns;
-            }
-            loadCumulativePatterns(
-                state.core,
-                state.project,
-                state.rootHash,
-                mergedPatterns,
-                state.nodes,
-                patternLoaded
-            );
+            });
         };
 
         this.dispatchAddOnNotification = function (data) {

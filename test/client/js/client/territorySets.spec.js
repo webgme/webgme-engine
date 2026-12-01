@@ -31,13 +31,16 @@ describe('client territory set patterns', function () {
         projectId,
         nodes;
 
-    function createClient(port) {
+    function createClient(port, cacheSize) {
         var cfg = testFixture.getGmeConfig();
         cfg.server.port = port;
         cfg.storage.database.type = 'memory';
         cfg.authentication.enable = false;
         cfg.authentication.gmeAuth.path = memoryAuthPath;
         cfg.socketIO.clientOptions.reconnection = false;
+        if (typeof cacheSize === 'number') {
+            cfg.storage.cache = cacheSize;
+        }
         return new Client(cfg);
     }
 
@@ -79,7 +82,16 @@ describe('client territory set patterns', function () {
     function createInteractiveUI(cli) {
         var pending = null,
             batches = [],
+            trackedPaths = {},
             uiId = cli.addUI({}, function (events) {
+                var i;
+                for (i = 0; i < events.length; i += 1) {
+                    if (events[i].etype === 'load') {
+                        trackedPaths[events[i].eid] = true;
+                    } else if (events[i].etype === 'unload') {
+                        delete trackedPaths[events[i].eid];
+                    }
+                }
                 batches.push(events);
                 if (pending) {
                     var res = pending;
@@ -91,6 +103,9 @@ describe('client territory set patterns', function () {
         return {
             id: uiId,
             batches: batches,
+            getLoadedPaths: function () {
+                return Object.keys(trackedPaths);
+            },
             updateTerritory: function (patterns) {
                 var d = Q.defer();
                 pending = d;
@@ -776,4 +791,378 @@ describe('client territory set patterns', function () {
                 .nodeify(done);
         }
     );
+
+    it('should keep latest updateTerritory when superseded mid-flight (A -> B and A -> {})', function (done) {
+        var raceClient = createClient(gmeConfig.server.port),
+            ui,
+            projectObj,
+            origLoadPaths,
+            delayNext = false,
+            patternA = {},
+            patternB = {};
+
+        patternA[nodes.v1] = {children: 0, sets: {exposed: 1}};
+        patternB[nodes.v2] = {children: 0, sets: {exposed: 0}};
+
+        this.timeout(10000);
+
+        connectAndOpen(raceClient, projectId, 'master')
+            .then(function () {
+                projectObj = raceClient.getProjectObject();
+                origLoadPaths = projectObj.loadPaths.bind(projectObj);
+                projectObj.loadPaths = function (rootKey, paths, cb) {
+                    if (delayNext) {
+                        delayNext = false;
+                        setTimeout(function () {
+                            origLoadPaths(rootKey, paths, cb);
+                        }, 60);
+                        return;
+                    }
+                    origLoadPaths(rootKey, paths, cb);
+                };
+
+                ui = createInteractiveUI(raceClient);
+                delayNext = true;
+                raceClient.updateTerritory(ui.id, patternA);
+
+                return Q.delay(15).then(function () {
+                    raceClient.updateTerritory(ui.id, patternB);
+                    return Q.delay(150);
+                });
+            })
+            .then(function () {
+                expect(ui.getLoadedPaths()).to.have.members([nodes.v2, nodes.m3, nodes.m4]);
+
+                // Now start another slow patternA load and immediately clear with {}.
+                delayNext = true;
+                raceClient.updateTerritory(ui.id, patternA);
+
+                return Q.delay(15).then(function () {
+                    raceClient.updateTerritory(ui.id, {});
+                    return Q.delay(150);
+                });
+            })
+            .then(function () {
+                expect(ui.getLoadedPaths()).to.eql([]);
+                projectObj.loadPaths = origLoadPaths;
+                ui.remove();
+                return Q.ninvoke(raceClient, 'disconnectFromDatabase');
+            })
+            .nodeify(done);
+    });
+
+    it('should serialize updateTerritory and outside commits so waves never overlap', function (done) {
+        var serialClient = createClient(gmeConfig.server.port),
+            ui,
+            projectObj,
+            origLoadPaths,
+            inFlight = 0,
+            maxInFlight = 0,
+            pV1 = {},
+            pV2 = {},
+            batchPromise;
+
+        pV1[nodes.v1] = {children: 0, sets: {exposed: 1}};
+        pV2[nodes.v2] = {children: 0, sets: {exposed: 1}};
+
+        this.timeout(10000);
+
+        connectAndOpen(serialClient, projectId, 'master')
+            .then(function () {
+                projectObj = serialClient.getProjectObject();
+                origLoadPaths = projectObj.loadPaths.bind(projectObj);
+                projectObj.loadPaths = function (rootKey, paths, cb) {
+                    inFlight += 1;
+                    maxInFlight = Math.max(maxInFlight, inFlight);
+                    setTimeout(function () {
+                        origLoadPaths(rootKey, paths, function (err) {
+                            inFlight -= 1;
+                            cb(err);
+                        });
+                    }, 15);
+                };
+
+                ui = createInteractiveUI(serialClient);
+                serialClient.updateTerritory(ui.id, pV2);
+                batchPromise = ui.updateTerritory(pV1);
+
+                // Trigger concurrent outside commits while territory switches are queued/running.
+                return Q.all([
+                    batchPromise,
+                    writerUi.mutate(function () {
+                        writerClient.addMember(nodes.v1, nodes.m4, 'exposed');
+                    }).then(function () {
+                        return writerUi.mutate(function () {
+                            writerClient.setAttribute(nodes.m1, 'name', 'Member1Serialized');
+                        });
+                    }).then(function () {
+                        return writerUi.mutate(function () {
+                            writerClient.removeMember(nodes.v1, nodes.m4, 'exposed');
+                        });
+                    })
+                ]);
+            })
+            .then(function () {
+                return Q.delay(200);
+            })
+            .then(function () {
+                var i,
+                    map;
+
+                expect(maxInFlight).to.equal(1);
+                for (i = 0; i < ui.batches.length; i += 1) {
+                    map = eventMap(ui.batches[i]);
+                    expect(map.complete).to.equal(true);
+                    expect(map.incomplete).to.equal(false);
+                }
+                expect(ui.getLoadedPaths()).to.have.members([nodes.v1, nodes.m1, nodes.m2, nodes.p1, nodes.p2]);
+                projectObj.loadPaths = origLoadPaths;
+                ui.remove();
+                return Q.ninvoke(serialClient, 'disconnectFromDatabase');
+            })
+            .nodeify(done);
+    });
+
+    it('should chunk large set+children waves under tight storage.cache while batching at default cache',
+        function (done) {
+            var scaleProjName = 'territorySetsScaleProject',
+                scaleProjId,
+                scalePattern = {},
+                seedStorage,
+                tightClient,
+                defaultClient,
+                tightCalls = [],
+                defaultCalls = [],
+                tightUi,
+                defaultUi,
+                v1Path,
+                v2Path;
+
+            this.timeout(15000);
+
+            function openSeed() {
+                var d = Q.defer(),
+                    settled = false;
+
+                seedStorage = nodeStorage.createStorage(
+                    'http://127.0.0.1:' + gmeConfig.server.port,
+                    null,
+                    testFixture.logger.fork('scaleSeed'),
+                    gmeConfig
+                );
+                seedStorage.open(function (connState) {
+                    if (settled) {
+                        return;
+                    }
+                    settled = true;
+                    if (connState === testFixture.STORAGE_CONSTANTS.CONNECTED) {
+                        d.resolve();
+                    } else {
+                        d.reject(new Error('Scale seed storage failed: ' + connState));
+                    }
+                });
+                return d.promise;
+            }
+
+            openSeed()
+                .then(function () {
+                    return seedStorage.createProject(scaleProjName, 'guest', 'project');
+                })
+                .then(function (createdId) {
+                    scaleProjId = createdId;
+                    return seedStorage.openProject(scaleProjId);
+                })
+                .spread(function (project) {
+                    var core = new Core(project, {
+                            globConf: gmeConfig,
+                            logger: testFixture.logger.fork('scaleCore')
+                        }),
+                        root = core.createNode(),
+                        fco = core.createNode({parent: root, relid: '1'}),
+                        v1 = core.createNode({parent: root, base: fco}),
+                        v2 = core.createNode({parent: root, base: fco}),
+                        i,
+                        owner,
+                        member,
+                        persisted;
+
+                    core.setAttribute(fco, 'name', 'FCO');
+                    core.createSet(root, 'MetaAspectSet');
+                    core.addMember(root, 'MetaAspectSet', fco);
+                    core.createSet(v1, 'exposed');
+                    core.createSet(v2, 'exposed');
+
+                    // 120 members (60 per view) * (1 member + 2 children) + 2 views = 362 territory nodes
+                    for (i = 0; i < 120; i += 1) {
+                        owner = i < 60 ? v1 : v2;
+                        member = core.createNode({parent: root, base: fco});
+                        core.setAttribute(member, 'name', 'ScaleMember_' + i);
+                        core.createNode({parent: member, base: fco});
+                        core.createNode({parent: member, base: fco});
+                        core.addMember(owner, 'exposed', member);
+                    }
+
+                    v1Path = core.getPath(v1);
+                    v2Path = core.getPath(v2);
+                    scalePattern[v1Path] = {children: 0, sets: {exposed: 1}};
+                    scalePattern[v2Path] = {children: 0, sets: {exposed: 1}};
+
+                    persisted = core.persist(root);
+                    return project.makeCommit('master', [], persisted.rootHash, persisted.objects, 'scale fixture');
+                })
+                .then(function () {
+                    return Q.ninvoke(seedStorage, 'close');
+                })
+                .then(function () {
+                    // cache = 80 -> chunkSize = 20
+                    tightClient = createClient(gmeConfig.server.port, 80);
+                    return connectAndOpen(tightClient, scaleProjId, 'master');
+                })
+                .then(function () {
+                    var projectObj = tightClient.getProjectObject(),
+                        origLoad = projectObj.loadPaths.bind(projectObj);
+
+                    projectObj.loadPaths = function (rootKey, paths, cb) {
+                        tightCalls.push(paths.slice());
+                        return origLoad(rootKey, paths, cb);
+                    };
+
+                    tightUi = createInteractiveUI(tightClient);
+                    return tightUi.updateTerritory(scalePattern);
+                })
+                .then(function (events) {
+                    var map = eventMap(events),
+                        i;
+
+                    expect(map.complete).to.equal(true);
+                    expect(map.incomplete).to.equal(false);
+                    expect(map.load.length).to.equal(362);
+                    expect(tightCalls.length).to.be.greaterThan(3);
+                    for (i = 0; i < tightCalls.length; i += 1) {
+                        expect(tightCalls[i].length).to.be.at.most(20);
+                    }
+
+                    tightUi.remove();
+                    return Q.ninvoke(tightClient, 'disconnectFromDatabase');
+                })
+                .then(function () {
+                    // default cache = 2000 -> chunkSize = 250 -> 3 unchunked waves (2, 120, 240)
+                    defaultClient = createClient(gmeConfig.server.port);
+                    return connectAndOpen(defaultClient, scaleProjId, 'master');
+                })
+                .then(function () {
+                    var projectObj = defaultClient.getProjectObject(),
+                        origLoad = projectObj.loadPaths.bind(projectObj);
+
+                    projectObj.loadPaths = function (rootKey, paths, cb) {
+                        defaultCalls.push(paths.slice());
+                        return origLoad(rootKey, paths, cb);
+                    };
+
+                    defaultUi = createInteractiveUI(defaultClient);
+                    return defaultUi.updateTerritory(scalePattern);
+                })
+                .then(function (events) {
+                    var map = eventMap(events);
+
+                    expect(map.complete).to.equal(true);
+                    expect(map.incomplete).to.equal(false);
+                    expect(map.load.length).to.equal(362);
+                    expect(defaultCalls.length).to.equal(3);
+                    expect(defaultCalls[0].length).to.equal(2);
+                    expect(defaultCalls[1].length).to.equal(120);
+                    expect(defaultCalls[2].length).to.equal(240);
+
+                    defaultUi.remove();
+                    return Q.ninvoke(defaultClient, 'disconnectFromDatabase');
+                })
+                .nodeify(done);
+        }
+    );
+
+    it('should handle a burst across 10 concurrent UIs interleaved with live commits', function (done) {
+        var burstClient = createClient(gmeConfig.server.port),
+            uis = [],
+            expectedByUi = [],
+            pV1All = {},
+            pV2Exposed = {},
+            pRootSet = {'': {children: 0, sets: {MetaAspectSetTest: 0}}},
+            pEmpty = {},
+            patternsList;
+
+        pV1All[nodes.v1] = {children: 0, sets: 1};
+        pV2Exposed[nodes.v2] = {children: 0, sets: {exposed: 1}};
+        patternsList = [
+            {
+                pattern: pV1All,
+                expected: [nodes.v1, nodes.m1, nodes.m2, nodes.m3, nodes.p1, nodes.p2, nodes.p3]
+            },
+            {
+                pattern: pV2Exposed,
+                expected: [nodes.v2, nodes.m3, nodes.m4, nodes.p3, nodes.p4]
+            },
+            {
+                pattern: pRootSet,
+                expected: ['', nodes.c1]
+            },
+            {
+                pattern: pEmpty,
+                expected: []
+            }
+        ];
+
+        this.timeout(10000);
+
+        connectAndOpen(burstClient, projectId, 'master')
+            .then(function () {
+                var i,
+                    ui,
+                    target;
+
+                for (i = 0; i < 10; i += 1) {
+                    ui = createInteractiveUI(burstClient);
+                    uis.push(ui);
+                    // Rapidly churn each UI through an initial pattern, an empty clear, and its final target.
+                    burstClient.updateTerritory(ui.id, patternsList[(i + 1) % 3].pattern);
+                    burstClient.updateTerritory(ui.id, {});
+                    target = patternsList[i % patternsList.length];
+                    expectedByUi.push(target.expected);
+                    burstClient.updateTerritory(ui.id, target.pattern);
+                }
+
+                // Interleave live commits while the burst is draining.
+                return writerUi.mutate(function () {
+                    writerClient.setAttribute(nodes.m1, 'name', 'BurstRename1');
+                }).then(function () {
+                    return writerUi.mutate(function () {
+                        writerClient.addMember(nodes.v1, nodes.m4, 'exposed');
+                    });
+                }).then(function () {
+                    return writerUi.mutate(function () {
+                        writerClient.removeMember(nodes.v1, nodes.m4, 'exposed');
+                    });
+                });
+            })
+            .then(function () {
+                return Q.delay(250);
+            })
+            .then(function () {
+                var i,
+                    j,
+                    map;
+
+                for (i = 0; i < uis.length; i += 1) {
+                    for (j = 0; j < uis[i].batches.length; j += 1) {
+                        map = eventMap(uis[i].batches[j]);
+                        expect(map.complete).to.equal(true);
+                        expect(map.incomplete).to.equal(false);
+                    }
+                    expect(uis[i].getLoadedPaths()).to.have.members(expectedByUi[i]);
+                    uis[i].remove();
+                }
+
+                return Q.ninvoke(burstClient, 'disconnectFromDatabase');
+            })
+            .nodeify(done);
+    });
 });
