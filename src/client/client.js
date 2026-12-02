@@ -234,6 +234,9 @@ define([
                 setNames,
                 memberPaths,
                 memberDepth,
+                pointerNames,
+                targetPath,
+                targetDepth,
                 i,
                 j;
 
@@ -273,6 +276,30 @@ define([
                                 if (state.nodes[memberPaths[j]]) {
                                     patternToPaths(memberPaths[j], {children: memberDepth}, pathsSoFar);
                                 }
+                            }
+                        }
+                    }
+                }
+                if (typeof pattern.pointers === 'number' && pattern.pointers >= 0) {
+                    pointerNames = state.core.getPointerNames(state.nodes[patternId].node);
+                    for (i = 0; i < pointerNames.length; i += 1) {
+                        if (pointerNames[i] === CONSTANTS.CORE.BASE_POINTER) {
+                            continue;
+                        }
+                        targetPath = state.core.getPointerPath(state.nodes[patternId].node, pointerNames[i]);
+                        if (typeof targetPath === 'string' && state.nodes[targetPath]) {
+                            patternToPaths(targetPath, {children: pattern.pointers}, pathsSoFar);
+                        }
+                    }
+                } else if (pattern.pointers && typeof pattern.pointers === 'object' &&
+                    !Array.isArray(pattern.pointers)) {
+                    pointerNames = Object.keys(pattern.pointers);
+                    for (i = 0; i < pointerNames.length; i += 1) {
+                        targetDepth = pattern.pointers[pointerNames[i]];
+                        if (typeof targetDepth === 'number' && targetDepth >= 0) {
+                            targetPath = state.core.getPointerPath(state.nodes[patternId].node, pointerNames[i]);
+                            if (typeof targetPath === 'string' && state.nodes[targetPath]) {
+                                patternToPaths(targetPath, {children: targetDepth}, pathsSoFar);
                             }
                         }
                     }
@@ -353,6 +380,8 @@ define([
                 entry,
                 setNames,
                 setName,
+                pointerNames,
+                pointerName,
                 depth;
 
             for (i = 0; i < patternMaps.length; i += 1) {
@@ -371,7 +400,9 @@ define([
                         merged[path] = {
                             children: 0,
                             allSets: -1,
-                            sets: {}
+                            sets: {},
+                            allPointers: -1,
+                            pointers: {}
                         };
                     }
                     entry = merged[path];
@@ -390,6 +421,23 @@ define([
                             if (typeof depth === 'number' && depth >= 0) {
                                 if (entry.sets[setName] === undefined || depth > entry.sets[setName]) {
                                     entry.sets[setName] = depth;
+                                }
+                            }
+                        }
+                    }
+                    if (typeof rule.pointers === 'number' && rule.pointers >= 0) {
+                        if (rule.pointers > entry.allPointers) {
+                            entry.allPointers = rule.pointers;
+                        }
+                    } else if (rule.pointers && typeof rule.pointers === 'object' &&
+                        !Array.isArray(rule.pointers)) {
+                        pointerNames = Object.keys(rule.pointers);
+                        for (k = 0; k < pointerNames.length; k += 1) {
+                            pointerName = pointerNames[k];
+                            depth = rule.pointers[pointerName];
+                            if (typeof depth === 'number' && depth >= 0) {
+                                if (entry.pointers[pointerName] === undefined || depth > entry.pointers[pointerName]) {
+                                    entry.pointers[pointerName] = depth;
                                 }
                             }
                         }
@@ -670,8 +718,8 @@ define([
             // Wave 1: batch-load all missing context roots.
             loadNodesByPath(rootPaths, function (rootErr) {
                 var childrenFrontier = {},
-                    memberDepths = {},
-                    memberPathsToLoad = [],
+                    targetDepths = {},
+                    targetPathsToLoad = [],
                     i,
                     j,
                     k,
@@ -683,6 +731,10 @@ define([
                     setName,
                     memberPaths,
                     mp,
+                    effectivePointers,
+                    pointerNames,
+                    pointerName,
+                    tp,
                     depth;
 
                 if (rootErr) {
@@ -690,7 +742,7 @@ define([
                     return;
                 }
 
-                // Wave 2: expand all sets on loaded owners first, then batch-load missing members.
+                // Wave 2: expand all sets and pointers on loaded owners first, then batch-load missing targets.
                 for (i = 0; i < rootPaths.length; i += 1) {
                     p = rootPaths[i];
                     if (!nodesSoFar[p]) {
@@ -727,29 +779,59 @@ define([
                         for (k = 0; k < memberPaths.length; k += 1) {
                             mp = memberPaths[k];
                             if (typeof mp === 'string') {
-                                if (memberDepths[mp] === undefined || depth > memberDepths[mp]) {
-                                    memberDepths[mp] = depth;
+                                if (targetDepths[mp] === undefined || depth > targetDepths[mp]) {
+                                    targetDepths[mp] = depth;
                                 }
+                            }
+                        }
+                    }
+
+                    effectivePointers = {};
+                    if (entry.allPointers >= 0) {
+                        pointerNames = core.getPointerNames(ownerNode);
+                        for (j = 0; j < pointerNames.length; j += 1) {
+                            if (pointerNames[j] !== CONSTANTS.CORE.BASE_POINTER) {
+                                effectivePointers[pointerNames[j]] = entry.allPointers;
+                            }
+                        }
+                    }
+                    pointerNames = Object.keys(entry.pointers);
+                    for (j = 0; j < pointerNames.length; j += 1) {
+                        pointerName = pointerNames[j];
+                        depth = entry.pointers[pointerName];
+                        if (effectivePointers[pointerName] === undefined || depth > effectivePointers[pointerName]) {
+                            effectivePointers[pointerName] = depth;
+                        }
+                    }
+
+                    pointerNames = Object.keys(effectivePointers);
+                    for (j = 0; j < pointerNames.length; j += 1) {
+                        pointerName = pointerNames[j];
+                        depth = effectivePointers[pointerName];
+                        tp = core.getPointerPath(ownerNode, pointerName);
+                        if (typeof tp === 'string') {
+                            if (targetDepths[tp] === undefined || depth > targetDepths[tp]) {
+                                targetDepths[tp] = depth;
                             }
                         }
                     }
                 }
 
-                memberPathsToLoad = Object.keys(memberDepths);
-                loadNodesByPath(memberPathsToLoad, function (memberErr) {
-                    if (memberErr) {
-                        callback(memberErr);
+                targetPathsToLoad = Object.keys(targetDepths);
+                loadNodesByPath(targetPathsToLoad, function (targetErr) {
+                    if (targetErr) {
+                        callback(targetErr);
                         return;
                     }
 
-                    for (i = 0; i < memberPathsToLoad.length; i += 1) {
-                        mp = memberPathsToLoad[i];
-                        if (nodesSoFar[mp] && memberDepths[mp] > 0) {
-                            childrenFrontier[mp] = Math.max(childrenFrontier[mp] || 0, memberDepths[mp]);
+                    for (i = 0; i < targetPathsToLoad.length; i += 1) {
+                        tp = targetPathsToLoad[i];
+                        if (nodesSoFar[tp] && targetDepths[tp] > 0) {
+                            childrenFrontier[tp] = Math.max(childrenFrontier[tp] || 0, targetDepths[tp]);
                         }
                     }
 
-                    // Wave 3: breadth-first children loading across all roots and set members.
+                    // Wave 3: breadth-first children loading across all roots, set members, and pointer targets.
                     loadChildrenWave(childrenFrontier, callback);
                 });
             });
