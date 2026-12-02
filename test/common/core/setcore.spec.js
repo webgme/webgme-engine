@@ -1189,4 +1189,28 @@ describe('set core', function () {
         expect(core.getMemberPaths(setInstance, 'from')).to.eql(['/M']);
         expect(core.getMemberPaths(setInstance, 'to')).to.eql(['/M']);
     });
+
+    it('should update SET_MODIFIED_REGISTRY on delMember, delMemberAttribute, and delMemberRegistry', function () {
+        var setOwner = core.createNode({parent: root, relid: 'S'}),
+            member = core.createNode({parent: root, relid: 'M'}),
+            setModKey = testFixture.WebGME.CONSTANTS.CORE.SET_MODIFIED_REGISTRY,
+            modCount;
+
+        core.createSet(setOwner, 's');
+        core.addMember(setOwner, 's', member);
+        core.setMemberAttribute(setOwner, 's', '/M', 'a', 1);
+        core.setMemberRegistry(setOwner, 's', '/M', 'r', 2);
+
+        modCount = core.getRegistry(setOwner, setModKey);
+        core.delMemberAttribute(setOwner, 's', '/M', 'a');
+        expect(core.getRegistry(setOwner, setModKey)).to.equal(modCount + 1);
+
+        modCount = core.getRegistry(setOwner, setModKey);
+        core.delMemberRegistry(setOwner, 's', '/M', 'r');
+        expect(core.getRegistry(setOwner, setModKey)).to.equal(modCount + 1);
+
+        modCount = core.getRegistry(setOwner, setModKey);
+        core.delMember(setOwner, 's', '/M');
+        expect(core.getRegistry(setOwner, setModKey)).to.equal(modCount + 1);
+    });
 });

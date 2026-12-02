@@ -486,6 +486,7 @@ define([
             setMemberNode = getOwnSetMemberNode(node, setName, memberPath);
             if (setMemberNode) {
                 innerCore.deleteNode(setMemberNode, true);
+                setModified(node);
             }
         };
 
@@ -551,6 +552,7 @@ define([
 
             if (setMemberNode) {
                 innerCore.delAttribute(setMemberNode, attrName);
+                setModified(node);
             }
         };
 
@@ -589,6 +591,7 @@ define([
 
             if (setMemberNode) {
                 innerCore.delRegistry(setMemberNode, regName);
+                setModified(node);
             }
         };
 
