@@ -615,7 +615,8 @@ define([
                     len = node.allChildrenRelids.bases.length;
 
                 while (b) {
-                    if (cnt === len || b.childrenRelids !== node.allChildrenRelids.bases[cnt]) {
+                    // Through innerCore: the cached list of the attached object, not of an aged one.
+                    if (cnt === len || innerCore.getChildrenRelids(b) !== node.allChildrenRelids.bases[cnt]) {
                         return false;
                     }
 

@@ -497,6 +497,9 @@ define([
 
                 node.age = 0;
                 node.children = {};
+                // While detached, the path may have been loaded again as another object and
+                // changed through it: a list of children cached on this object is outdated.
+                node.childrenRelids = null;
             } else if (node.age !== 0) {
                 parent = node;
                 do {

@@ -132,6 +132,13 @@ define([
             }
         }
 
+        // The children of `parent` changed. `parent` may be an aged object whose path is
+        // attached as another object now: clear the cached list on both.
+        function resetChildrenRelids(parent) {
+            parent.childrenRelids = null;
+            self.normalize(parent).childrenRelids = null;
+        }
+
         function hasShardedOverlays(node) {
             return (self.getProperty(node, CONSTANTS.OVERLAYS_PROPERTY) ||
                 {})[CONSTANTS.OVERLAY_SHARD_INDICATOR] === true;
@@ -790,7 +797,7 @@ define([
                         throw new Error('Given relid already used in parent "' + relid + '".');
                     } else {
                         node = innerCore.getChild(parent, relid);
-                        parent.childrenRelids = null;
+                        resetChildrenRelids(parent);
                     }
                 } else {
                     node = self.createChild(parent, takenRelids, relidLength);
@@ -825,9 +832,7 @@ define([
             var prefix = CONSTANTS.PATH_SEP + relid;
             innerCore.deleteProperty(parent, relid);
             innerCore.removeChildFromCache(parent, relid);
-            if (parent.childrenRelids) {
-                parent.childrenRelids = null;
-            }
+            resetChildrenRelids(parent);
 
             while (parent) {
 
@@ -845,7 +850,7 @@ define([
         this.createChild = function (parent, takenRelids, relidLength) {
             var child = innerCore.createChild(parent, takenRelids, relidLength);
 
-            parent.childrenRelids = null;
+            resetChildrenRelids(parent);
 
             return child;
         };
@@ -1185,7 +1190,7 @@ define([
                 }
             }
 
-            parent.childrenRelids = null;
+            resetChildrenRelids(parent);
 
             innerCore.setHashed(node, true);
             innerCore.setData(node, innerCore.copyData(oldNode));
@@ -1267,6 +1272,8 @@ define([
 
         this.getChildrenRelids = function (node) {
             ASSERT(self.isValidNode(node));
+            // The cache lives on the attached object: an aged one may stand for an older state.
+            node = self.normalize(node);
 
             // Check if they are already cached by the node
             if (!node.childrenRelids) {
