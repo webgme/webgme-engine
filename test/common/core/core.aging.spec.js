@@ -93,6 +93,28 @@ describe('core node aging', function () {
             .nodeify(done);
     });
 
+    it('a pointer set from an aged object is stored relative to the common ancestor', function (done) {
+        var root = core.createNode(),
+            busy = core.createNode({parent: root, relid: 'busy'}),
+            owner = core.createNode({parent: root, relid: 'o'}),
+            held = core.createNode({parent: owner, relid: 'x'}),
+            target = core.createNode({parent: owner, relid: 'y'});
+
+        ageOthers(busy);
+        Q.all([
+            Q.ninvoke(core, 'loadByPath', root, '/o/x'),
+            Q.ninvoke(core, 'loadByPath', root, '/o/y')
+        ])
+            .then(function (again) {
+                expect(again[0]).to.not.equal(held);
+                core.setPointer(held, 'ref', target); // both objects are aged
+                core.addMember(held, 'set', target);
+                expect(core.getPointerPath(again[0], 'ref')).to.equal('/o/y');
+                expect(core.getMemberPaths(again[0], 'set')).to.deep.equal(['/o/y']);
+            })
+            .nodeify(done);
+    });
+
     it('creating a child through an aged object resets the list of the attached one', function (done) {
         var root = core.createNode(),
             busy = core.createNode({parent: root, relid: 'busy'}),

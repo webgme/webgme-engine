@@ -1463,6 +1463,12 @@ define([
             self.deletePointer(node, name);
 
             if (target) {
+                // getAncestor returns an attached object, and getPath stops at it by identity:
+                // walk from the attached objects too. An aged object's parent chain can hold
+                // detached ones; the walk would pass the ancestor and store an absolute path
+                // where the overlay expects a relative one.
+                node = innerCore.normalize(node);
+                target = innerCore.normalize(target);
                 ancestor = innerCore.getAncestor(node, target);
 
                 sourcePath = innerCore.getPath(node, ancestor);
