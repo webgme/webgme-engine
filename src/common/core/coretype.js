@@ -809,11 +809,130 @@ define([
             return result;
         };
 
+        /**
+         * After a move, a loaded node whose base is the moved node (the old, detached object)
+         * or a node under it would keep that object as its base, although its base pointer
+         * (rewritten by corerel.moveNode) names the new place. Re-bind those bases to the
+         * attached objects, parents before children: an inherited child's base is its
+         * parent base's child, any other node's base is the node at its base pointer.
+         * Only data already loaded is used; a base that cannot be reached so is left as it is.
+         */
+        function loadedDataUnder(top) {
+            var data = new Map(),
+                stack = [top],
+                n,
+                relid;
+            while (stack.length > 0) {
+                n = stack.pop();
+                data.set(n, n.data);
+                for (relid in n.children) {
+                    if (n.children[relid]) {
+                        stack.push(n.children[relid]);
+                    }
+                }
+            }
+            return data;
+        }
+
+        function rebindBasesUnder(root, movedFrom, movedTo, dataBefore) {
+            var stack = [root],
+                n,
+                fresh,
+                relid;
+
+            function isUnderMovedFrom(obj) {
+                while (obj) {
+                    if (obj === movedFrom) {
+                        return true;
+                    }
+                    obj = obj.parent;
+                }
+                return false;
+            }
+
+            // Relids from `top` down to `obj`, or null if `obj` is not under `top`.
+            function relidsBelow(obj, top) {
+                var relids = [];
+                while (obj && obj !== top) {
+                    relids.unshift(innerCore.getRelid(obj));
+                    obj = obj.parent;
+                }
+                return obj === top ? relids.join(CONSTANTS.PATH_SEP) : null;
+            }
+
+            // `hint`: the stale object that stood for this node. A move does not change content:
+            // a child at the same place under the moved node as the hint under the old one, whose
+            // data is not loaded yet (only its hash), takes over the data the hint had loaded
+            // before the move (same hash; the move empties the old objects).
+            function attachedChild(p, r, hint) {
+                var c = innerCore.getChild(p, r),
+                    at;
+                if (typeof c.data === 'string' && hint && dataBefore.has(hint)) {
+                    at = relidsBelow(hint, movedFrom);
+                    if (at !== null && at === relidsBelow(c, movedTo) &&
+                        typeof dataBefore.get(hint) === 'object' && dataBefore.get(hint) !== null &&
+                        dataBefore.get(hint)[innerCore.ID_NAME] === c.data) {
+                        c.data = dataBefore.get(hint);
+                    }
+                }
+                if (c.data === null || typeof c.data !== 'object') {
+                    return null;
+                }
+                if (c.base === undefined) {
+                    c.base = baseOf(c);
+                    if (c.base === undefined) {
+                        return null;
+                    }
+                }
+                return c;
+            }
+
+            function attachedAt(path, hint) {
+                var relids = path.split(CONSTANTS.PATH_SEP),
+                    cur = root,
+                    i;
+                for (i = 1; i < relids.length && cur; i += 1) {
+                    cur = attachedChild(cur, relids[i], i === relids.length - 1 ? hint : null);
+                }
+                return cur || undefined;
+            }
+
+            function baseOf(obj, hint) {
+                var p = obj.parent,
+                    r = innerCore.getRelid(obj),
+                    path;
+                if (p && p.base && self.getChildrenRelids(p.base, true)[r]) {
+                    return attachedChild(p.base, r, hint) || undefined;
+                }
+                path = innerCore.getPointerPath(obj, CONSTANTS.BASE_POINTER);
+                if (path === undefined || path === null) {
+                    return path === null ? null : undefined;
+                }
+                return attachedAt(path, hint);
+            }
+
+            while (stack.length > 0) {
+                n = stack.pop();
+                if (n.base && isUnderMovedFrom(n.base)) {
+                    fresh = baseOf(n, n.base);
+                    if (fresh !== undefined) {
+                        n.base = fresh;
+                    }
+                }
+                for (relid in n.children) {
+                    if (n.children[relid]) {
+                        stack.push(n.children[relid]);
+                    }
+                }
+            }
+        }
+
         this.moveNode = function (node, parent, relidLength, newRelid) {
             var minRelidLength = innerCore.getProperty(parent, CONSTANTS.MINIMAL_RELID_LENGTH_PROPERTY),
                 takenRelids = self.getChildrenRelids(parent, true),
                 currRelid = this.getRelid(node),
                 base = node.base,
+                dataBefore,
                 moved;
 
             if (self.isValidNewParent(node, parent) === false) {
@@ -825,8 +944,10 @@ define([
                 takenRelids[currRelid] = true;
             }
 
+            dataBefore = loadedDataUnder(innerCore.normalize(node));
             moved = innerCore.moveNode(node, parent, takenRelids, relidLength || minRelidLength, newRelid);
             moved.base = base;
+            rebindBasesUnder(innerCore.getRoot(moved), innerCore.normalize(node), moved, dataBefore);
 
             this.processRelidReservation(parent, this.getRelid(moved));
 
