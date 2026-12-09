@@ -129,6 +129,32 @@ define([
             return null;
         }
 
+        // `twin` took the place of the detached `node` at the same path. If it holds the
+        // same persisted data but is still waiting on storage for it, or has no base yet,
+        // it takes over what `node` already has.
+        function __adoptLoadedState(twin, node) {
+            var hash;
+
+            if (typeof node.data !== 'object' || node.data === null) {
+                return;
+            }
+
+            hash = node.data[ID_NAME];
+            if (typeof hash !== 'string' || !REGEXP.DB_HASH.test(hash)) {
+                return;
+            }
+
+            if (twin.data === hash) {
+                twin.data = node.data;
+                __reloadChildrenData(twin);
+            }
+
+            if (twin.base === undefined && node.base !== undefined &&
+                typeof twin.data === 'object' && twin.data !== null && twin.data[ID_NAME] === hash) {
+                twin.base = node.base;
+            }
+        }
+
         function __getEmptyData() {
             return {};
         }
@@ -474,6 +500,7 @@ define([
 
                     var temp = __getChildNode(parent.children, node.relid);
                     if (temp !== null) {
+                        __adoptLoadedState(temp, node);
                         // TODO: make the current node close to the returned one
 
                         // console.log('normalize end1',
@@ -497,6 +524,9 @@ define([
 
                 node.age = 0;
                 node.children = {};
+                // While detached, the path may have been loaded again as another object and
+                // changed through it: a list of children cached on this object is outdated.
+                node.childrenRelids = null;
             } else if (node.age !== 0) {
                 parent = node;
                 do {
