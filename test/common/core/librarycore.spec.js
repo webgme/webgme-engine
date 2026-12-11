@@ -1299,6 +1299,157 @@ describe('Library core ', function () {
             .nodeify(done);
     });
 
+    describe('relations of the host that target nodes removed by a library update', function () {
+        // Version 1 of the library has a container 'Cont' with a child 'toRemove', and a 'keep' node.
+        // Version 2 deletes 'Cont' (and so 'toRemove'). Only 'FCO' and 'keep' are meta nodes of the library.
+        // The host points at the removed nodes; after the update no relation of the host may still target them.
+        function buildLibraryVersions() {
+            var lRoot = core.createNode(),
+                lFco = core.createNode({parent: lRoot, base: null, relid: 'FCO'}),
+                lCont = core.createNode({parent: lRoot, base: lFco, relid: 'Cont'}),
+                lRem = core.createNode({parent: lCont, base: lFco, relid: 'toRemove'}),
+                lKeep = core.createNode({parent: lRoot, base: lFco, relid: 'keep'}),
+                hashes = {};
+
+            core.setAttribute(lRoot, 'name', 'ROOT');
+            core.setAttribute(lFco, 'name', 'FCO');
+            core.setAttribute(lCont, 'name', 'container');
+            core.setAttribute(lRem, 'name', 'itemToRemove');
+            core.setAttribute(lKeep, 'name', 'itemToKeep');
+
+            core.addMember(lRoot, 'MetaAspectSet', lFco);
+            core.addMember(lRoot, 'MetaAspectSet', lKeep);
+
+            core.persist(lRoot);
+            hashes.first = core.getHash(lRoot);
+
+            core.deleteNode(lCont);
+
+            core.persist(lRoot);
+            hashes.second = core.getHash(lRoot);
+
+            return hashes;
+        }
+
+        // Builds a host with the library added, lets setupHost add the relations under test,
+        // persists and reloads, runs the update, then persists and reloads again.
+        function updateWithHostRelations(setupHost) {
+            var hashes = buildLibraryVersions(),
+                hostRoot = core.createNode(),
+                hostFco = core.createNode({parent: hostRoot, base: null, relid: 'FCO'}),
+                ctx = {};
+
+            core.setAttribute(hostRoot, 'name', 'ROOT');
+            core.setAttribute(hostFco, 'name', 'FCO');
+            core.addMember(hostRoot, 'MetaAspectSet', hostFco);
+
+            return core.addLibrary(hostRoot, 'library', hashes.first, {})
+                .then(function () {
+                    ctx.libPath = core.getPath(core.getLibraryRoot(hostRoot, 'library'));
+                    core.persist(hostRoot);
+                    return core.loadRoot(core.getHash(hostRoot));
+                })
+                .then(function (root_) {
+                    hostRoot = root_;
+                    return core.loadByPath(hostRoot, ctx.libPath + '/Cont/toRemove');
+                })
+                .then(function (removedNode) {
+                    expect(removedNode).not.to.equal(null);
+                    return setupHost(hostRoot, ctx);
+                })
+                .then(function () {
+                    core.persist(hostRoot);
+                    return core.loadRoot(core.getHash(hostRoot));
+                })
+                .then(function (root_) {
+                    hostRoot = root_;
+                    return core.updateLibrary(hostRoot, 'library', hashes.second, {}, {});
+                })
+                .then(function () {
+                    core.persist(hostRoot);
+                    return core.loadRoot(core.getHash(hostRoot));
+                })
+                .then(function (root_) {
+                    ctx.root = root_;
+                    return core.loadByPath(ctx.root, ctx.libPath + '/Cont/toRemove');
+                })
+                .then(function (removedNode) {
+                    expect(removedNode).to.equal(null);
+                    return ctx;
+                });
+        }
+
+        it('should remove a host pointer that targets a removed library node', function (done) {
+            updateWithHostRelations(function (hostRoot, ctx) {
+                return Q.all([
+                    core.loadByPath(hostRoot, ctx.libPath + '/Cont/toRemove'),
+                    core.loadByPath(hostRoot, ctx.libPath + '/keep')
+                ])
+                    .then(function (targets) {
+                        var node = core.createNode({parent: hostRoot, base: core.getFCO(hostRoot), relid: 'node'});
+                        core.setPointer(node, 'removedRef', targets[0]);
+                        core.setPointer(node, 'keptRef', targets[1]);
+                    });
+            })
+                .then(function (ctx) {
+                    return core.loadByPath(ctx.root, '/node')
+                        .then(function (node) {
+                            expect(core.getPointerPath(node, 'keptRef')).to.equal(ctx.libPath + '/keep');
+                            // Before the fix the pointer survived the update and targeted a path with no node.
+                            expect(core.getOwnPointerNames(node)).not.to.include('removedRef');
+                            expect(core.getPointerPath(node, 'removedRef')).to.equal(undefined);
+                        });
+                })
+                .nodeify(done);
+        });
+
+        it('should remove a host set member that targets a removed library node', function (done) {
+            updateWithHostRelations(function (hostRoot, ctx) {
+                return Q.all([
+                    core.loadByPath(hostRoot, ctx.libPath + '/Cont/toRemove'),
+                    core.loadByPath(hostRoot, ctx.libPath + '/keep')
+                ])
+                    .then(function (targets) {
+                        var node = core.createNode({parent: hostRoot, base: core.getFCO(hostRoot), relid: 'node'});
+                        core.createSet(node, 'items');
+                        core.addMember(node, 'items', targets[0]);
+                        core.addMember(node, 'items', targets[1]);
+                    });
+            })
+                .then(function (ctx) {
+                    return core.loadByPath(ctx.root, '/node')
+                        .then(function (node) {
+                            // Before the fix the set still listed the removed path.
+                            expect(core.getMemberPaths(node, 'items')).to.eql([ctx.libPath + '/keep']);
+                        });
+                })
+                .nodeify(done);
+        });
+
+        it('should remove a global META entry for a removed library node that was not library META',
+            function (done) {
+                // The global META set of the host lists a library node that the library itself does not
+                // have in its META. The bookkeeping in updateLibrary only removes entries of nodes that were
+                // META in the old library version, so this entry has to be dropped with the other relations.
+                updateWithHostRelations(function (hostRoot, ctx) {
+                    return core.loadByPath(hostRoot, ctx.libPath + '/Cont')
+                        .then(function (container) {
+                            core.addMember(hostRoot, CONSTANTS.META_SET_NAME, container);
+                            expect(core.getMemberPaths(hostRoot, CONSTANTS.META_SET_NAME))
+                                .to.include(ctx.libPath + '/Cont');
+                        });
+                })
+                    .then(function (ctx) {
+                        var metaPaths = core.getMemberPaths(ctx.root, CONSTANTS.META_SET_NAME);
+
+                        // Before the fix the entry survived and pointed at a path with no node.
+                        expect(metaPaths).not.to.include(ctx.libPath + '/Cont');
+                        expect(metaPaths).to.include(ctx.libPath + '/keep');
+                    })
+                    .nodeify(done);
+            });
+    });
+
     it('should not update removal of library meta elements if already used', function (done) {
         var firstHash,
             secondHash,
