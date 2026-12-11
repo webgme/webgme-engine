@@ -12,7 +12,6 @@ define([
     'common/core/coreQ',
     './constants',
     'common/util/assert',
-    'common/core/tasync',
     'common/util/guid',
     'common/core/users/metarules',
     './gmeNodeGetter',
@@ -29,7 +28,6 @@ define([
              Core,
              CONSTANTS,
              ASSERT,
-             TASYNC,
              GUID,
              metaRules,
              getNode,
@@ -96,9 +94,12 @@ define([
             nodeSetterFunctions,
             coreLibraryFunctions,
             serverRequests,
-            ROOT_PATH = '',
+            loadQueue = [],
+            loadQueueRunning = false,
+            loadQueueDraining = false,
+            loadQueueGeneration = 0,
+            ROOT_PATH = '';
             //addOnFunctions = new AddOn(state, storage, logger, gmeConfig),
-            loadPatternThrottled;
 
         EventDispatcher.call(this);
 
@@ -230,17 +231,76 @@ define([
         function patternToPaths(patternId, pattern, pathsSoFar) {
             var children,
                 subPattern,
-                i;
+                setNames,
+                memberPaths,
+                memberDepth,
+                pointerNames,
+                targetPath,
+                targetDepth,
+                i,
+                j;
 
             if (state.nodes[patternId]) {
                 pathsSoFar[patternId] = true;
                 if (pattern.children && pattern.children > 0) {
                     children = state.core.getChildrenPaths(state.nodes[patternId].node);
-                    subPattern = copy(pattern);
-                    subPattern.children -= 1;
+                    subPattern = {
+                        children: pattern.children - 1
+                    };
+                    if (pattern.items) {
+                        subPattern.items = pattern.items;
+                    }
                     for (i = 0; i < children.length; i += 1) {
                         if (fitsInPatternTypes(children[i], pattern)) {
                             patternToPaths(children[i], subPattern, pathsSoFar);
+                        }
+                    }
+                }
+                if (typeof pattern.sets === 'number' && pattern.sets >= 0) {
+                    setNames = state.core.getSetNames(state.nodes[patternId].node);
+                    for (i = 0; i < setNames.length; i += 1) {
+                        memberPaths = state.core.getMemberPaths(state.nodes[patternId].node, setNames[i]);
+                        for (j = 0; j < memberPaths.length; j += 1) {
+                            if (state.nodes[memberPaths[j]]) {
+                                patternToPaths(memberPaths[j], {children: pattern.sets}, pathsSoFar);
+                            }
+                        }
+                    }
+                } else if (pattern.sets && typeof pattern.sets === 'object') {
+                    setNames = Object.keys(pattern.sets);
+                    for (i = 0; i < setNames.length; i += 1) {
+                        memberDepth = pattern.sets[setNames[i]];
+                        if (typeof memberDepth === 'number' && memberDepth >= 0) {
+                            memberPaths = state.core.getMemberPaths(state.nodes[patternId].node, setNames[i]);
+                            for (j = 0; j < memberPaths.length; j += 1) {
+                                if (state.nodes[memberPaths[j]]) {
+                                    patternToPaths(memberPaths[j], {children: memberDepth}, pathsSoFar);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (typeof pattern.pointers === 'number' && pattern.pointers >= 0) {
+                    pointerNames = state.core.getPointerNames(state.nodes[patternId].node);
+                    for (i = 0; i < pointerNames.length; i += 1) {
+                        if (pointerNames[i] === CONSTANTS.CORE.BASE_POINTER) {
+                            continue;
+                        }
+                        targetPath = state.core.getPointerPath(state.nodes[patternId].node, pointerNames[i]);
+                        if (typeof targetPath === 'string' && state.nodes[targetPath]) {
+                            patternToPaths(targetPath, {children: pattern.pointers}, pathsSoFar);
+                        }
+                    }
+                } else if (pattern.pointers && typeof pattern.pointers === 'object' &&
+                    !Array.isArray(pattern.pointers)) {
+                    pointerNames = Object.keys(pattern.pointers);
+                    for (i = 0; i < pointerNames.length; i += 1) {
+                        targetDepth = pattern.pointers[pointerNames[i]];
+                        if (typeof targetDepth === 'number' && targetDepth >= 0) {
+                            targetPath = state.core.getPointerPath(state.nodes[patternId].node, pointerNames[i]);
+                            if (typeof targetPath === 'string' && state.nodes[targetPath]) {
+                                patternToPaths(targetPath, {children: targetDepth}, pathsSoFar);
+                            }
                         }
                     }
                 }
@@ -308,103 +368,474 @@ define([
             state.users[userId].FN(events); //eslint-disable-line new-cap
         }
 
-        function loadChildrenPattern(core, nodesSoFar, node, level, callback) {
-            var path = core.getPath(node),
-                childrenPaths = core.getChildrenPaths(node),
-                childrenRelids = core.getChildrenRelids(node),
-                missing = childrenPaths.length,
-                error = null,
+        function mergePatterns(patternMaps) {
+            var merged = {},
                 i,
-                childrenPatternLoaded = function (err) {
-                    error = error || err;
-                    missing -= 1;
-                    if (missing === 0) {
-                        callback(error);
-                    }
-                },
-                childLoaded = function (err, child) {
-                    if (err || child === null) {
-                        error = error || err;
-                        missing -= 1;
-                        if (missing === 0) {
-                            callback(error);
-                        }
-                    } else {
-                        loadChildrenPattern(core, nodesSoFar, child, level - 1, childrenPatternLoaded);
-                    }
-                };
+                j,
+                k,
+                map,
+                paths,
+                path,
+                rule,
+                entry,
+                setNames,
+                setName,
+                pointerNames,
+                pointerName,
+                depth;
 
-            if (!nodesSoFar[path]) {
-                nodesSoFar[path] = {
-                    node: node
-                };
-            }
-            if (level > 0) {
-                if (missing > 0) {
-                    for (i = 0; i < childrenPaths.length; i++) {
-                        if (nodesSoFar[childrenPaths[i]]) {
-                            loadChildrenPattern(core,
-                                nodesSoFar,
-                                nodesSoFar[childrenPaths[i]].node,
-                                level - 1, childrenPatternLoaded);
-                        } else {
-                            core.loadChild(node, childrenRelids[i], childLoaded);
+            for (i = 0; i < patternMaps.length; i += 1) {
+                map = patternMaps[i];
+                if (!map || typeof map !== 'object') {
+                    continue;
+                }
+                paths = Object.keys(map);
+                for (j = 0; j < paths.length; j += 1) {
+                    path = paths[j];
+                    rule = map[path];
+                    if (!rule || typeof rule !== 'object') {
+                        continue;
+                    }
+                    if (!merged[path]) {
+                        merged[path] = {
+                            children: 0,
+                            allSets: -1,
+                            sets: {},
+                            allPointers: -1,
+                            pointers: {}
+                        };
+                    }
+                    entry = merged[path];
+                    if (typeof rule.children === 'number' && rule.children > entry.children) {
+                        entry.children = rule.children;
+                    }
+                    if (typeof rule.sets === 'number' && rule.sets >= 0) {
+                        if (rule.sets > entry.allSets) {
+                            entry.allSets = rule.sets;
+                        }
+                    } else if (rule.sets && typeof rule.sets === 'object') {
+                        setNames = Object.keys(rule.sets);
+                        for (k = 0; k < setNames.length; k += 1) {
+                            setName = setNames[k];
+                            depth = rule.sets[setName];
+                            if (typeof depth === 'number' && depth >= 0) {
+                                if (entry.sets[setName] === undefined || depth > entry.sets[setName]) {
+                                    entry.sets[setName] = depth;
+                                }
+                            }
                         }
                     }
-                } else {
-                    callback(error);
+                    if (typeof rule.pointers === 'number' && rule.pointers >= 0) {
+                        if (rule.pointers > entry.allPointers) {
+                            entry.allPointers = rule.pointers;
+                        }
+                    } else if (rule.pointers && typeof rule.pointers === 'object' &&
+                        !Array.isArray(rule.pointers)) {
+                        pointerNames = Object.keys(rule.pointers);
+                        for (k = 0; k < pointerNames.length; k += 1) {
+                            pointerName = pointerNames[k];
+                            depth = rule.pointers[pointerName];
+                            if (typeof depth === 'number' && depth >= 0) {
+                                if (entry.pointers[pointerName] === undefined || depth > entry.pointers[pointerName]) {
+                                    entry.pointers[pointerName] = depth;
+                                }
+                            }
+                        }
+                    }
                 }
-            } else {
-                callback(error);
             }
+
+            return merged;
         }
 
-        function loadPattern(core, id, pattern, nodesSoFar, callback) {
-            //console.log('LP',id,pattern);
-            //var _callback = callback;
-            //callback = function(error){
-            //    console.log('LPF',id,pattern);
-            //    _callback(error);
-            //};
+        function drainLoadQueue() {
+            var entry,
+                finishTask;
 
-            var base = null,
-                baseLoaded = function () {
-                    if (pattern.children && pattern.children > 0) {
-                        var level = pattern.children;
-                        loadChildrenPattern(core, nodesSoFar, base, level, callback);
-                    } else {
-                        callback(null);
+            if (loadQueueDraining || loadQueueRunning) {
+                return;
+            }
+            loadQueueDraining = true;
+
+            function makeFinish(generation) {
+                var finished = false;
+                return function () {
+                    if (finished || generation !== loadQueueGeneration) {
+                        return;
+                    }
+                    finished = true;
+                    loadQueueRunning = false;
+                    if (!loadQueueDraining) {
+                        drainLoadQueue();
                     }
                 };
+            }
 
-            if (nodesSoFar[id]) {
-                base = nodesSoFar[id].node;
-                baseLoaded();
-            } else {
-                if (!nodesSoFar[ROOT_PATH]) {
-                    logger.error('pattern cannot be loaded if there is no root!!!');
+            while (!loadQueueRunning && loadQueue.length > 0) {
+                entry = loadQueue.shift();
+                if (entry.generation !== loadQueueGeneration) {
+                    continue;
                 }
-                base = nodesSoFar[ROOT_PATH].node;
+                loadQueueRunning = true;
+                finishTask = makeFinish(entry.generation);
+                try {
+                    entry.task(finishTask);
+                } catch (err) {
+                    logger.error('Queued client load task threw synchronously', err);
+                    finishTask();
+                }
+            }
 
-                core.loadByPath(base, id, function (err, node) {
-                    var path;
-                    if (!err && node && !core.isEmpty(node)) {
-                        path = core.getPath(node);
-                        if (!nodesSoFar[path]) {
-                            nodesSoFar[path] = {
-                                node: node
-                            };
+            loadQueueDraining = false;
+        }
+
+        function enqueueLoadTask(task) {
+            loadQueue.push({
+                generation: loadQueueGeneration,
+                task: task
+            });
+            drainLoadQueue();
+        }
+
+        function loadCumulativePatterns(core, project, rootHash, mergedPatterns, nodesSoFar, callback) {
+            var rootNode,
+                rootPaths,
+                cacheLimit = (gmeConfig && gmeConfig.storage &&
+                    typeof gmeConfig.storage.cache === 'number' && gmeConfig.storage.cache > 0) ?
+                    gmeConfig.storage.cache : 2000,
+                chunkSize = Math.max(1, Math.min(250, Math.floor(cacheLimit / 4)));
+
+            function forEachChunk(items, size, iteratee, done) {
+                var offset = 0;
+
+                function next(err) {
+                    var chunk;
+                    if (err) {
+                        done(err);
+                        return;
+                    }
+                    if (offset >= items.length) {
+                        done(null);
+                        return;
+                    }
+                    chunk = items.slice(offset, offset + size);
+                    offset += size;
+                    iteratee(chunk, next);
+                }
+
+                next(null);
+            }
+
+            function prefetchPaths(paths, done) {
+                var seen = {},
+                    missing = [],
+                    i,
+                    p;
+
+                for (i = 0; i < paths.length; i += 1) {
+                    p = paths[i];
+                    if (typeof p === 'string' && p !== ROOT_PATH && !nodesSoFar[p] && !seen[p]) {
+                        seen[p] = true;
+                        missing.push(p);
+                    }
+                }
+
+                if (missing.length === 0 || !project || typeof project.loadPaths !== 'function') {
+                    done(null);
+                    return;
+                }
+
+                // ProjectCache.loadPaths mutates the passed paths array in place.
+                project.loadPaths(rootHash, missing.slice(), done);
+            }
+
+            function loadNodesByPath(paths, done) {
+                var seen = {},
+                    toLoad = [],
+                    i,
+                    p;
+
+                for (i = 0; i < paths.length; i += 1) {
+                    p = paths[i];
+                    if (typeof p === 'string' && !nodesSoFar[p] && !seen[p]) {
+                        seen[p] = true;
+                        toLoad.push(p);
+                    }
+                }
+
+                if (toLoad.length === 0) {
+                    done(null);
+                    return;
+                }
+
+                forEachChunk(toLoad, chunkSize, function (chunk, next) {
+                    prefetchPaths(chunk, function (prefetchErr) {
+                        var remaining = chunk.length,
+                            error = null,
+                            j;
+
+                        if (prefetchErr) {
+                            next(prefetchErr);
+                            return;
                         }
-                        base = node;
-                        baseLoaded();
+
+                        function onLoaded(err, node) {
+                            var nodePath;
+                            if (err) {
+                                error = error || err;
+                            } else if (node && !core.isEmpty(node)) {
+                                nodePath = core.getPath(node);
+                                if (!nodesSoFar[nodePath]) {
+                                    nodesSoFar[nodePath] = {
+                                        node: node
+                                    };
+                                }
+                            }
+                            remaining -= 1;
+                            if (remaining === 0) {
+                                next(error);
+                            }
+                        }
+
+                        for (j = 0; j < chunk.length; j += 1) {
+                            core.loadByPath(rootNode, chunk[j], onLoaded);
+                        }
+                    });
+                }, done);
+            }
+
+            function loadChildrenWave(frontier, done) {
+                var parentPaths = Object.keys(frontier),
+                    missingChildren = {},
+                    missingChildPaths = [],
+                    nextFrontier = {},
+                    i,
+                    j,
+                    p,
+                    parentNode,
+                    depth,
+                    childPaths,
+                    childRelids,
+                    cp;
+
+                if (parentPaths.length === 0) {
+                    done(null);
+                    return;
+                }
+
+                for (i = 0; i < parentPaths.length; i += 1) {
+                    p = parentPaths[i];
+                    if (!nodesSoFar[p]) {
+                        continue;
+                    }
+                    parentNode = nodesSoFar[p].node;
+                    depth = frontier[p];
+                    if (depth <= 0) {
+                        continue;
+                    }
+
+                    childPaths = core.getChildrenPaths(parentNode);
+                    childRelids = core.getChildrenRelids(parentNode);
+                    for (j = 0; j < childPaths.length; j += 1) {
+                        cp = childPaths[j];
+                        if (!nodesSoFar[cp] && !missingChildren[cp]) {
+                            missingChildren[cp] = {
+                                parentNode: parentNode,
+                                relid: childRelids[j]
+                            };
+                            missingChildPaths.push(cp);
+                        }
+                        if (depth - 1 > 0) {
+                            if (!nextFrontier[cp] || depth - 1 > nextFrontier[cp]) {
+                                nextFrontier[cp] = depth - 1;
+                            }
+                        }
+                    }
+                }
+
+                if (missingChildPaths.length === 0) {
+                    loadChildrenWave(nextFrontier, done);
+                    return;
+                }
+
+                forEachChunk(missingChildPaths, chunkSize, function (chunk, next) {
+                    prefetchPaths(chunk, function (prefetchErr) {
+                        var remaining = chunk.length,
+                            error = null,
+                            item,
+                            k;
+
+                        if (prefetchErr) {
+                            next(prefetchErr);
+                            return;
+                        }
+
+                        function onChildLoaded(err, child) {
+                            var childPath;
+                            if (err) {
+                                error = error || err;
+                            } else if (child !== null) {
+                                childPath = core.getPath(child);
+                                if (!nodesSoFar[childPath]) {
+                                    nodesSoFar[childPath] = {
+                                        node: child
+                                    };
+                                }
+                            }
+                            remaining -= 1;
+                            if (remaining === 0) {
+                                next(error);
+                            }
+                        }
+
+                        for (k = 0; k < chunk.length; k += 1) {
+                            item = missingChildren[chunk[k]];
+                            core.loadChild(item.parentNode, item.relid, onChildLoaded);
+                        }
+                    });
+                }, function (chunkErr) {
+                    if (chunkErr) {
+                        done(chunkErr);
                     } else {
-                        callback(err);
+                        loadChildrenWave(nextFrontier, done);
                     }
                 });
             }
-        }
 
-        loadPatternThrottled = TASYNC.throttle(loadPattern, 1); //magic number could be fine-tuned
+            if (!nodesSoFar[ROOT_PATH]) {
+                logger.error('pattern cannot be loaded if there is no root!!!');
+                callback(new Error('Root node is not loaded'));
+                return;
+            }
+            rootNode = nodesSoFar[ROOT_PATH].node;
+            rootPaths = Object.keys(mergedPatterns);
+
+            if (rootPaths.length === 0) {
+                callback(null);
+                return;
+            }
+
+            // Wave 1: batch-load all missing context roots.
+            loadNodesByPath(rootPaths, function (rootErr) {
+                var childrenFrontier = {},
+                    targetDepths = {},
+                    targetPathsToLoad = [],
+                    i,
+                    j,
+                    k,
+                    p,
+                    entry,
+                    ownerNode,
+                    effectiveSets,
+                    setNames,
+                    setName,
+                    memberPaths,
+                    mp,
+                    effectivePointers,
+                    pointerNames,
+                    pointerName,
+                    tp,
+                    depth;
+
+                if (rootErr) {
+                    callback(rootErr);
+                    return;
+                }
+
+                // Wave 2: expand all sets and pointers on loaded owners first, then batch-load missing targets.
+                for (i = 0; i < rootPaths.length; i += 1) {
+                    p = rootPaths[i];
+                    if (!nodesSoFar[p]) {
+                        continue;
+                    }
+                    entry = mergedPatterns[p];
+                    ownerNode = nodesSoFar[p].node;
+
+                    if (entry.children > 0) {
+                        childrenFrontier[p] = Math.max(childrenFrontier[p] || 0, entry.children);
+                    }
+
+                    effectiveSets = {};
+                    if (entry.allSets >= 0) {
+                        setNames = core.getSetNames(ownerNode);
+                        for (j = 0; j < setNames.length; j += 1) {
+                            effectiveSets[setNames[j]] = entry.allSets;
+                        }
+                    }
+                    setNames = Object.keys(entry.sets);
+                    for (j = 0; j < setNames.length; j += 1) {
+                        setName = setNames[j];
+                        depth = entry.sets[setName];
+                        if (effectiveSets[setName] === undefined || depth > effectiveSets[setName]) {
+                            effectiveSets[setName] = depth;
+                        }
+                    }
+
+                    setNames = Object.keys(effectiveSets);
+                    for (j = 0; j < setNames.length; j += 1) {
+                        setName = setNames[j];
+                        depth = effectiveSets[setName];
+                        memberPaths = core.getMemberPaths(ownerNode, setName);
+                        for (k = 0; k < memberPaths.length; k += 1) {
+                            mp = memberPaths[k];
+                            if (typeof mp === 'string') {
+                                if (targetDepths[mp] === undefined || depth > targetDepths[mp]) {
+                                    targetDepths[mp] = depth;
+                                }
+                            }
+                        }
+                    }
+
+                    effectivePointers = {};
+                    if (entry.allPointers >= 0) {
+                        pointerNames = core.getPointerNames(ownerNode);
+                        for (j = 0; j < pointerNames.length; j += 1) {
+                            if (pointerNames[j] !== CONSTANTS.CORE.BASE_POINTER) {
+                                effectivePointers[pointerNames[j]] = entry.allPointers;
+                            }
+                        }
+                    }
+                    pointerNames = Object.keys(entry.pointers);
+                    for (j = 0; j < pointerNames.length; j += 1) {
+                        pointerName = pointerNames[j];
+                        depth = entry.pointers[pointerName];
+                        if (effectivePointers[pointerName] === undefined || depth > effectivePointers[pointerName]) {
+                            effectivePointers[pointerName] = depth;
+                        }
+                    }
+
+                    pointerNames = Object.keys(effectivePointers);
+                    for (j = 0; j < pointerNames.length; j += 1) {
+                        pointerName = pointerNames[j];
+                        depth = effectivePointers[pointerName];
+                        tp = core.getPointerPath(ownerNode, pointerName);
+                        if (typeof tp === 'string') {
+                            if (targetDepths[tp] === undefined || depth > targetDepths[tp]) {
+                                targetDepths[tp] = depth;
+                            }
+                        }
+                    }
+                }
+
+                targetPathsToLoad = Object.keys(targetDepths);
+                loadNodesByPath(targetPathsToLoad, function (targetErr) {
+                    if (targetErr) {
+                        callback(targetErr);
+                        return;
+                    }
+
+                    for (i = 0; i < targetPathsToLoad.length; i += 1) {
+                        tp = targetPathsToLoad[i];
+                        if (nodesSoFar[tp] && targetDepths[tp] > 0) {
+                            childrenFrontier[tp] = Math.max(childrenFrontier[tp] || 0, targetDepths[tp]);
+                        }
+                    }
+
+                    // Wave 3: breadth-first children loading across all roots, set members, and pointer targets.
+                    loadChildrenWave(childrenFrontier, callback);
+                });
+            });
+        }
 
         function reLaunchUsers() {
             var i;
@@ -486,84 +917,95 @@ define([
             //console.timeEnd('switchStates');
         }
 
-        function loadingPatternFinished(err) {
-            state.loadingStatus = state.loadingStatus || err;
-            state.ongoingLoadPatternsCounter -= 1;
-
-            if (canSwitchStates()) {
-                switchStates();
-            }
-        }
-
         function loading(newRootHash, newCommitHash, changedNodes, callback) {
-            var i, j,
-                userIds,
-                patternPaths,
-                patternsToLoad = [];
+            enqueueLoadTask(function (done) {
+                var i,
+                    userIds,
+                    patternMaps = [],
+                    mergedPatterns;
 
-            if (state.ongoingLoadPatternsCounter !== 0) {
-                callback(new Error('at the start of loading counter should bee zero!!! [' +
-                    state.ongoingLoadPatternsCounter + ']'));
-                return;
-            }
-
-            state.loadingStatus = null;
-            state.loadNodes = {};
-            state.loading.rootHash = newRootHash;
-            state.loading.commitHash = newCommitHash;
-            state.loading.next = callback;
-            state.loading.changedNodes = changedNodes;
-
-            state.core.loadRoot(state.loading.rootHash, function (err, root) {
-                if (err) {
-                    state.loading.next(err);
+                if (!state.core || !state.project) {
+                    callback(null, true);
+                    done();
                     return;
                 }
 
-                state.inLoading = true;
-                state.loadNodes[state.core.getPath(root)] = {
-                    node: root
-                };
-
-                //we first only set the counter of patterns but we also generate a completely separate pattern queue
-                //as we cannot be sure if all the users will remain at the point of giving the actual load command!
-                userIds = Object.keys(state.users);
-                for (i = 0; i < userIds.length; i += 1) {
-                    state.ongoingLoadPatternsCounter += Object.keys(state.users[userIds[i]].PATTERNS || {}).length;
-                    patternPaths = Object.keys(state.users[userIds[i]].PATTERNS || {});
-                    for (j = 0; j < patternPaths.length; j += 1) {
-                        patternsToLoad.push({
-                            id: patternPaths[j],
-                            pattern: copy(state.users[userIds[i]].PATTERNS[patternPaths[j]])
-                        });
-                    }
-                }
-                userIds = Object.keys(state.pendingTerritoryUpdatePatterns);
-                for (i = 0; i < userIds.length; i += 1) {
-                    state.ongoingLoadPatternsCounter +=
-                        Object.keys(state.pendingTerritoryUpdatePatterns[userIds[i]] || {}).length;
-                    patternPaths = Object.keys(state.pendingTerritoryUpdatePatterns[userIds[i]] || {});
-                    for (j = 0; j < patternPaths.length; j += 1) {
-                        patternsToLoad.push({
-                            id: patternPaths[j],
-                            pattern: copy(state.pendingTerritoryUpdatePatterns[userIds[i]][patternPaths[j]])
-                        });
-                    }
-                }
-
-                //empty load check
-                if (state.ongoingLoadPatternsCounter === 0) {
-                    if (canSwitchStates()) {
-                        switchStates();
-                        reLaunchUsers();
-                    }
+                if (state.ongoingLoadPatternsCounter !== 0) {
+                    callback(new Error('at the start of loading counter should bee zero!!! [' +
+                        state.ongoingLoadPatternsCounter + ']'));
+                    done();
                     return;
                 }
 
-                for (i = 0; i < patternsToLoad.length; i += 1) {
-                    loadPatternThrottled(state.core,
-                        patternsToLoad[i].id, patternsToLoad[i].pattern, state.loadNodes, loadingPatternFinished);
-                }
+                state.loadingStatus = null;
+                state.loadNodes = {};
+                state.loading.rootHash = newRootHash;
+                state.loading.commitHash = newCommitHash;
+                state.loading.next = callback;
+                state.loading.changedNodes = changedNodes;
+
+                state.core.loadRoot(state.loading.rootHash, function (err, root) {
+                    if (err) {
+                        state.loading.next(err);
+                        done();
+                        return;
+                    }
+
+                    if (!state.core || !state.project) {
+                        state.loading.next(null, true);
+                        done();
+                        return;
+                    }
+
+                    state.inLoading = true;
+                    state.loadNodes[state.core.getPath(root)] = {
+                        node: root
+                    };
+
+                    // Merge active and pending pattern maps before starting wave loads.
+                    userIds = Object.keys(state.users);
+                    for (i = 0; i < userIds.length; i += 1) {
+                        if (state.users[userIds[i]].PATTERNS) {
+                            patternMaps.push(copy(state.users[userIds[i]].PATTERNS));
+                        }
+                    }
+                    userIds = Object.keys(state.pendingTerritoryUpdatePatterns);
+                    for (i = 0; i < userIds.length; i += 1) {
+                        if (state.pendingTerritoryUpdatePatterns[userIds[i]]) {
+                            patternMaps.push(copy(state.pendingTerritoryUpdatePatterns[userIds[i]]));
+                        }
+                    }
+
+                    mergedPatterns = mergePatterns(patternMaps);
+
+                    //empty load check
+                    if (Object.keys(mergedPatterns).length === 0) {
+                        if (canSwitchStates()) {
+                            switchStates();
+                            reLaunchUsers();
+                        }
+                        done();
+                        return;
+                    }
+
+                    state.ongoingLoadPatternsCounter = 1;
+                    loadCumulativePatterns(
+                        state.core,
+                        state.project,
+                        state.loading.rootHash,
+                        mergedPatterns,
+                        state.loadNodes,
+                        function (loadErr) {
+                            state.loadingStatus = state.loadingStatus || loadErr;
+                            state.ongoingLoadPatternsCounter -= 1;
+
+                            if (canSwitchStates()) {
+                                switchStates();
+                            }
+                            done();
+                        }
+                    );
+                });
             });
         }
 
@@ -782,6 +1224,10 @@ define([
                 state.transactions.opened = 0;
                 state.transactions.callbacks = [];
                 state.msg = '';
+                loadQueue = [];
+                loadQueueRunning = false;
+                loadQueueDraining = false;
+                loadQueueGeneration += 1;
 
                 cleanUsersTerritories();
                 if (prevBranchName) {
@@ -1847,7 +2293,15 @@ define([
             ASSERT(fn);
             ASSERT(typeof fn === 'function');
             guid = guid || GUID();
-            state.users[guid] = {type: 'notused', UI: ui, PATTERNS: {}, PATHS: {}, SENDEVENTS: true, FN: fn};
+            state.users[guid] = {
+                type: 'notused',
+                UI: ui,
+                PATTERNS: {},
+                PATHS: {},
+                SENDEVENTS: true,
+                UPDATE_SEQ: 0,
+                FN: fn
+            };
             return guid;
         };
 
@@ -1863,65 +2317,69 @@ define([
         };
 
         this.updateTerritory = function (guid, patterns) {
-            var loadRequestCounter = 0,
-                updateRequestId = GUID(),
-                error = null,
-                keys = Object.keys(patterns || {}),
-                i,
-                patternLoaded = function (err) {
-                    error = error || err;
-                    if (--loadRequestCounter === 0) {
-                        delete state.pendingTerritoryUpdatePatterns[updateRequestId];
-                        _updateTerritoryAllDone(guid, patterns, error);
+            var patternsCopy = copy(patterns) || {},
+                keys = Object.keys(patternsCopy),
+                seq;
+
+            logger.debug('updatingTerritory', {
+                metadata: {
+                    userId: guid,
+                    patterns: patternsCopy
+                }
+            });
+
+            if (!state.users[guid]) {
+                return;
+            }
+
+            seq = (state.users[guid].UPDATE_SEQ || 0) + 1;
+            state.users[guid].UPDATE_SEQ = seq;
+
+            if (!state.nodes[ROOT_PATH] && !loadQueueRunning && loadQueue.length === 0) {
+                logger.debug('early updateTerritory for user[' + guid + ']. No loaded project state yet.');
+                state.users[guid].PATTERNS = patternsCopy;
+                return;
+            }
+
+            enqueueLoadTask(function (done) {
+                var mergedPatterns;
+
+                if (!state.users[guid] || state.users[guid].UPDATE_SEQ !== seq || !state.nodes[ROOT_PATH]) {
+                    done();
+                    return;
+                }
+
+                if (keys.length === 0) {
+                    _updateTerritoryAllDone(guid, patternsCopy, null);
+                    done();
+                    return;
+                }
+
+                mergedPatterns = mergePatterns([patternsCopy]);
+                state.ongoingTerritoryUpdateCounter += 1;
+
+                loadCumulativePatterns(
+                    state.core,
+                    state.project,
+                    state.rootHash,
+                    mergedPatterns,
+                    state.nodes,
+                    function (err) {
                         state.ongoingTerritoryUpdateCounter -= 1;
                         if (state.ongoingTerritoryUpdateCounter < 0) {
                             logger.error('patternLoaded callback have been called multiple times!!');
                             state.ongoingTerritoryUpdateCounter = 0; //FIXME
                         }
+                        if (state.users[guid] && state.users[guid].UPDATE_SEQ === seq) {
+                            _updateTerritoryAllDone(guid, patternsCopy, err);
+                        }
                         if (canSwitchStates()) {
                             switchStates();
                         }
+                        done();
                     }
-                };
-
-            logger.debug('updatingTerritory', {
-                metadata: {
-                    userId: guid,
-                    patterns: patterns
-                }
+                );
             });
-
-            if (!state.nodes[ROOT_PATH]) {
-                if (state.users[guid]) {
-                    logger.debug('early updateTerritory for user[' + guid + ']. No loaded project state yet.');
-                    state.users[guid].PATTERNS = copy(patterns);
-                }
-                return;
-            }
-
-            //empty territory check
-            if (keys.length === 0) {
-                _updateTerritoryAllDone(guid, patterns, null);
-                return;
-            }
-
-            state.ongoingTerritoryUpdateCounter += 1;
-
-            //first we have to set the internal counter as the actual load can get synchronous :(
-            loadRequestCounter = keys.length;
-
-            for (i = 0; i < keys.length; i += 1) {
-                if (state.inLoading) {
-                    state.ongoingLoadPatternsCounter += 1;
-                    loadPatternThrottled(state.core,
-                        keys[i], patterns[keys[i]], state.loadNodes, loadingPatternFinished);
-                } else {
-                    //we should save the patterns to a pending directory
-                    state.pendingTerritoryUpdatePatterns[updateRequestId] = patterns;
-                }
-                loadPatternThrottled(state.core, keys[i], patterns[keys[i]], state.nodes, patternLoaded);
-            }
-
         };
 
         this.dispatchAddOnNotification = function (data) {
