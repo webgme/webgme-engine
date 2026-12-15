@@ -928,6 +928,80 @@ describe('Library core ', function () {
             .nodeify(done);
     });
 
+    it('should add a library without loading every node of it', function (done) {
+        // The library has a type with ten parts and ten instances of it: far more nodes
+        // (every instance has the ten parts as well) than what is stored.
+        var libraryRoot = core.createNode(),
+            libraryFco = core.createNode({parent: libraryRoot, base: null, relid: '1'}),
+            type = core.createNode({parent: libraryRoot, base: libraryFco, relid: 'T'}),
+            container = core.createNode({parent: libraryRoot, base: libraryFco, relid: 'C'}),
+            persisted,
+            asyncRoot,
+            mounted,
+            i;
+
+        core.setAttribute(libraryFco, 'name', 'FCO');
+        core.setAttribute(type, 'name', 'Type');
+        core.setAttribute(container, 'name', 'Container');
+        for (i = 0; i < 10; i += 1) {
+            core.setAttribute(core.createNode({parent: type, base: libraryFco, relid: 'p' + i}), 'name', 'part' + i);
+            core.createNode({parent: container, base: type, relid: 'i' + i});
+        }
+        core.addMember(libraryRoot, 'MetaAspectSet', libraryFco);
+        core.addMember(libraryRoot, 'MetaAspectSet', type);
+        core.addMember(libraryRoot, 'MetaAspectSet', core.getChild(type, 'p3'));
+        persisted = core.persist(libraryRoot);
+
+        Q.ninvoke(project, 'makeCommit', null, [], persisted.rootHash, persisted.objects, 'aLibrary')
+            .then(function () {
+                return core.loadRoot(rootHash);
+            })
+            .then(function (asyncRoot_) {
+                asyncRoot = asyncRoot_;
+                return core.addLibrary(asyncRoot, 'parts', persisted.rootHash, {});
+            })
+            .then(function () {
+                var libraryPath,
+                    loadedParts = 0,
+                    relid;
+
+                mounted = core.getLibraryRoot(asyncRoot, 'parts');
+                libraryPath = core.getPath(mounted);
+
+                expect(core.getLibraryNames(asyncRoot)).to.have.members(['basicLibrary', 'parts']);
+                expect(Object.keys(core.getLibraryMetaNodes(asyncRoot, 'parts'))).to.have.members([
+                    libraryPath + '/1', libraryPath + '/T', libraryPath + '/T/p3'
+                ]);
+                expect(core.getMemberPaths(asyncRoot, 'MetaAspectSet')).to.include.members([
+                    libraryPath + '/1', libraryPath + '/T', libraryPath + '/T/p3'
+                ]);
+
+                // No node object exists for the parts of the instances.
+                for (relid in mounted.children.C ? mounted.children.C.children : {}) {
+                    loadedParts += Object.keys(mounted.children.C.children[relid].children || {})
+                        .filter(function (childRelid) {
+                            return childRelid.charAt(0) === 'p';
+                        }).length;
+                }
+                expect(loadedParts).to.equal(0);
+
+                return core.loadByPath(asyncRoot, libraryPath + '/C/i4/p7');
+            })
+            .then(function (part) {
+                expect(core.getAttribute(part, 'name')).to.equal('part7');
+                expect(core.isLibraryElement(part)).to.equal(true);
+                expect(core.getPath(core.getBaseRoot(part))).to.equal(core.getPath(core.getFCO(asyncRoot)));
+
+                core.persist(asyncRoot);
+                return core.loadRoot(core.getHash(asyncRoot));
+            })
+            .then(function (newRoot) {
+                expect(core.getLibraryNames(newRoot)).to.have.members(['basicLibrary', 'parts']);
+                expect(Object.keys(core.getLibraryMetaNodes(newRoot, 'parts'))).to.have.length(3);
+            })
+            .nodeify(done);
+    });
+
     it('should update a library which contains removal and move', function (done) {
         var firstHash,
             secondHash,
