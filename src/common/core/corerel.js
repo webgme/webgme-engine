@@ -64,10 +64,21 @@ define([
             self = this,
             _shardSize = options.globConf.core.overlayShardSize,
             _shardingLimit = Math.floor(_shardSize / 2),
-            // The shards of an overlay belong to the overlay data that lists them, not to the node
-            // object. A shard that is new or changed since the last persist exists only in memory
-            // (its entry in the data is null), while the node can be loaded again - as the same
-            // object, or as another one after aging - with that data unchanged.
+            // The overlay shards of every node with sharded overlays that this Core has loaded or
+            // changed, found by the overlay data of the node (the object under 'ovr' in its data):
+            //
+            //     overlay data of a node -> {overlays, overlayMutations, overlayInitials} of that node
+            //
+            // The shards are part of the node, like its other technical children. A shard that is new
+            // or changed since the last persist is not in the data of the node, though: its entry
+            // there is null, and its content is held in memory until persist stores it. The in-memory
+            // object of the node cannot be the only holder of that content: a load of the node builds
+            // the lists again from the stored shards, and the node gets another object after aging, a
+            // copy or a move. All of these have the data of the node, so the lists are kept by it.
+            //
+            // There is one map for the Core and not one per node, but every node has its own entry:
+            // the key is its own overlay data object, so the shards of different nodes never mix.
+            // The map is weak: an entry goes away with the data object it is keyed by.
             _shardsOfData = new WeakMap(),
             key;
 
@@ -144,12 +155,15 @@ define([
             self.normalize(parent).childrenRelids = null;
         }
 
+        // The overlay data of the node: the key of its entry in _shardsOfData.
         function getOverlayData(node) {
             var data = self.getProperty(node, CONSTANTS.OVERLAYS_PROPERTY);
 
             return data !== null && typeof data === 'object' ? data : null;
         }
 
+        // The lists the node object holds become the entry of its overlay data: after a load built
+        // them, or after they were set anew.
         function keepShardsWithData(node, data) {
             data = data || getOverlayData(node);
             _shardsOfData.set(data, {
@@ -159,7 +173,8 @@ define([
             });
         }
 
-        // The node object gets the shards kept with its current overlay data, if there are any.
+        // The node object gets the lists of the entry of its current overlay data, if there is one:
+        // this is how an object that is new, or that was just loaded again, gets the unsaved shards.
         function useShardsOfData(node, data) {
             var kept = _shardsOfData.get(data);
 
@@ -177,6 +192,8 @@ define([
             return true;
         }
 
+        // Every function that reads or writes sharded overlays calls this first, so a node object is
+        // given the lists of its data here, before they are used.
         function hasShardedOverlays(node) {
             var data = getOverlayData(node);
 
