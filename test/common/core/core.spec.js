@@ -128,7 +128,7 @@ describe('core', function () {
                 'isValidAspectMemberOf', 'moveAspectMetaTarget', 'movePointerMetaTarget',
                 'renameAttributeMeta', 'moveMember', 'getOwnValidPointerNames', 'getOwnValidSetNames',
                 'getValidAspectTargetPaths', 'getOwnValidAspectTargetPaths', 'isValidNewChild',
-                'getCommonBase', 'getCommonParent', 'createChild', 'CONSTANTS'
+                'getCommonBase', 'getCommonParent', 'createChild', 'isInside', 'CONSTANTS'
             ];
 
         //console.log(_.difference(functions, Matches));
@@ -3734,6 +3734,37 @@ describe('core', function () {
         }
     });
 
+    it('should throw @isInside if not valid parameters are given', function () {
+        var myError;
+
+        try {
+            core.isInside('string');
+        } catch (e) {
+            myError = e;
+        } finally {
+            expect(myError.name).to.eql('CoreIllegalArgumentError');
+            myError = null;
+        }
+
+        try {
+            core.isInside(rootNode, {});
+        } catch (e) {
+            myError = e;
+        } finally {
+            expect(myError.name).to.eql('CoreIllegalArgumentError');
+            myError = null;
+        }
+
+        try {
+            core.isInside(rootNode, 'notAPath');
+        } catch (e) {
+            myError = e;
+        } finally {
+            expect(myError.name).to.eql('CoreIllegalArgumentError');
+            myError = null;
+        }
+    });
+
     it('should throw @generateTreeDiff if not valid parameters are given', function (done) {
         var myError;
 
@@ -5211,6 +5242,93 @@ describe('core', function () {
                 expect(core.getCommonParent(child2, child21)).to.equal(rootNode);
 
                 expect(core.getCommonParent(child121, child21)).to.equal(rootNode);
+            })
+            .nodeify(done);
+    });
+
+    it('isInside should follow the containment chain', function (done) {
+        prepRootNode()
+            .then(function (rootNode) {
+                var fco = core.getFCO(rootNode);
+
+                var child1 = core.createNode({base: fco, parent: rootNode, relid: 'a'});
+                var child11 = core.createNode({base: fco, parent: child1});
+                var child111 = core.createNode({base: fco, parent: child11});
+                var child2 = core.createNode({base: fco, parent: rootNode, relid: 'ab'});
+
+                expect(core.isInside(child111, child111)).to.equal(true);
+                expect(core.isInside(child111, child11)).to.equal(true);
+                expect(core.isInside(child111, child1)).to.equal(true);
+                expect(core.isInside(child111, rootNode)).to.equal(true);
+                expect(core.isInside(rootNode, rootNode)).to.equal(true);
+
+                expect(core.isInside(child11, child111)).to.equal(false);
+                expect(core.isInside(rootNode, child1)).to.equal(false);
+                expect(core.isInside(child111, child2)).to.equal(false);
+                expect(core.isInside(child111, fco)).to.equal(false);
+
+                // The relid of one sibling starts with the relid of the other.
+                expect(core.isInside(child2, child1)).to.equal(false);
+                expect(core.isInside(child1, child2)).to.equal(false);
+
+                expect(core.isInside(child111, core.getPath(child1))).to.equal(true);
+                expect(core.isInside(child111, '')).to.equal(true);
+                expect(core.isInside(child1, core.getPath(child111))).to.equal(false);
+                expect(core.isInside(child111, '/does/not/exist')).to.equal(false);
+            })
+            .nodeify(done);
+    });
+
+    it('isInside should put an inherited child inside the instance only', function (done) {
+        var proto, child, grandChild, instance, instance2, stored, inherited, inherited2;
+
+        prepRootNode()
+            .then(function (rootNode) {
+                var fco = core.getFCO(rootNode);
+
+                proto = core.createNode({base: fco, parent: rootNode});
+                child = core.createNode({base: fco, parent: proto});
+                grandChild = core.createNode({base: fco, parent: child});
+                instance = core.createNode({base: proto, parent: rootNode});
+                instance2 = core.createNode({base: instance, parent: rootNode});
+                // An instance of the child of the prototype, stored in the instance.
+                stored = core.createNode({base: child, parent: instance});
+
+                return Q.all([
+                    Q.ninvoke(core, 'loadByPath', rootNode,
+                        core.getPath(instance) + '/' + core.getRelid(child) + '/' + core.getRelid(grandChild)),
+                    Q.ninvoke(core, 'loadByPath', rootNode,
+                        core.getPath(instance2) + '/' + core.getRelid(child) + '/' + core.getRelid(grandChild)),
+                    Q.ninvoke(core, 'loadByPath', rootNode,
+                        core.getPath(instance2) + '/' + core.getRelid(stored))
+                ]);
+            })
+            .then(function (nodes) {
+                inherited = nodes[0];
+                inherited2 = nodes[1];
+
+                expect(core.getBase(inherited)).to.equal(grandChild);
+                expect(core.getBase(inherited2)).to.equal(inherited);
+
+                expect(core.isInside(inherited, instance)).to.equal(true);
+                expect(core.isInside(inherited, core.getParent(inherited))).to.equal(true);
+                expect(core.isInside(inherited, proto)).to.equal(false);
+                expect(core.isInside(inherited, child)).to.equal(false);
+                expect(core.isInside(inherited, instance2)).to.equal(false);
+
+                expect(core.isInside(inherited2, instance2)).to.equal(true);
+                expect(core.isInside(inherited2, instance)).to.equal(false);
+                expect(core.isInside(inherited2, proto)).to.equal(false);
+
+                expect(core.isInside(grandChild, proto)).to.equal(true);
+                expect(core.isInside(grandChild, instance)).to.equal(false);
+
+                expect(core.isInside(stored, instance)).to.equal(true);
+                expect(core.isInside(stored, proto)).to.equal(false);
+                expect(core.isInside(stored, child)).to.equal(false);
+
+                expect(core.isInside(nodes[2], instance2)).to.equal(true);
+                expect(core.isInside(nodes[2], instance)).to.equal(false);
             })
             .nodeify(done);
     });

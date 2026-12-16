@@ -176,6 +176,7 @@ describe('gmeNodeGetter', function () {
         expect(typeof node.isReadOnly).to.equal('function');
         expect(typeof node.getCommonBaseId).to.equal('function');
         expect(typeof node.getCommonParentId).to.equal('function');
+        expect(typeof node.isInside).to.equal('function');
         expect(typeof node.getLibraryRootId).to.equal('function');
     });
 
@@ -907,6 +908,17 @@ describe('gmeNodeGetter', function () {
 
         expect(!!threw).to.equal(true);
         expect(threw.message).to.include('is not a valid node');
+    });
+
+    it('should return whether the node is inside the given container', function () {
+        var node = getNode('/175547009/871430202', logger, basicState, basicStoreNode);
+
+        expect(node.isInside('/175547009/871430202')).to.equal(true);
+        expect(node.isInside('/175547009')).to.equal(true);
+        expect(node.isInside('')).to.equal(true);
+        expect(node.isInside('/1303043463')).to.equal(false);
+        expect(node.isInside('/175547009/1817665259')).to.equal(false);
+        expect(node.isInside('/does/not/exist')).to.equal(false);
     });
 
     it('should return null at getLibraryRootId without proper libraryName', function () {
