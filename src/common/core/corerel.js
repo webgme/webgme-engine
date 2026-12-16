@@ -64,6 +64,22 @@ define([
             self = this,
             _shardSize = options.globConf.core.overlayShardSize,
             _shardingLimit = Math.floor(_shardSize / 2),
+            // The overlay shards of every node with sharded overlays that this Core has loaded or
+            // changed, found by the overlay data of the node (the object under 'ovr' in its data):
+            //
+            //     overlay data of a node -> {overlays, overlayMutations, overlayInitials} of that node
+            //
+            // The shards are part of the node, like its other technical children. A shard that is new
+            // or changed since the last persist is not in the data of the node, though: its entry
+            // there is null, and its content is held in memory until persist stores it. The in-memory
+            // object of the node cannot be the only holder of that content: a load of the node builds
+            // the lists again from the stored shards, and the node gets another object after aging, a
+            // copy or a move. All of these have the data of the node, so the lists are kept by it.
+            //
+            // There is one map for the Core and not one per node, but every node has its own entry:
+            // the key is its own overlay data object, so the shards of different nodes never mix.
+            // The map is weak: an entry goes away with the data object it is keyed by.
+            _shardsOfData = new WeakMap(),
             key;
 
         for (key in innerCore) {
@@ -139,9 +155,137 @@ define([
             self.normalize(parent).childrenRelids = null;
         }
 
+        // The overlay data of the node: the key of its entry in _shardsOfData.
+        function getOverlayData(node) {
+            var data = self.getProperty(node, CONSTANTS.OVERLAYS_PROPERTY);
+
+            return data !== null && typeof data === 'object' ? data : null;
+        }
+
+        // The lists the node object holds become the entry of its overlay data: after a load built
+        // them, or after they were set anew.
+        function keepShardsWithData(node, data) {
+            data = data || getOverlayData(node);
+            _shardsOfData.set(data, {
+                overlays: node.overlays,
+                overlayMutations: node.overlayMutations,
+                overlayInitials: node.overlayInitials
+            });
+        }
+
+        // The node object gets the lists of the entry of its current overlay data, if there is one:
+        // this is how an object that is new, or that was just loaded again, gets the unsaved shards.
+        function useShardsOfData(node, data) {
+            var kept = _shardsOfData.get(data);
+
+            if (!kept) {
+                return false;
+            }
+
+            if (node.overlays !== kept.overlays) {
+                node.overlays = kept.overlays;
+                node.overlayMutations = kept.overlayMutations;
+                node.overlayInitials = kept.overlayInitials;
+                updateSmallestOverlayShardIndex(node);
+            }
+
+            return true;
+        }
+
+        // Every function that reads or writes sharded overlays calls this first, so a node object is
+        // given the lists of its data here, before they are used.
         function hasShardedOverlays(node) {
-            return (self.getProperty(node, CONSTANTS.OVERLAYS_PROPERTY) ||
-                {})[CONSTANTS.OVERLAY_SHARD_INDICATOR] === true;
+            var data = getOverlayData(node);
+
+            if (data === null || data[CONSTANTS.OVERLAY_SHARD_INDICATOR] !== true) {
+                return false;
+            }
+
+            useShardsOfData(node, data);
+
+            return true;
+        }
+
+        // Writes the entry of a shard into the overlay data (undefined removes it). If the data
+        // had to be copied for the change, the shards kept with the old data stay as they are
+        // (another root may hold the same persisted data), and the node gets its own lists.
+        function setShardEntry(node, shardId, value) {
+            var oldData = getOverlayData(node),
+                overlaysNode = self.getChild(node, CONSTANTS.OVERLAYS_PROPERTY),
+                newData;
+
+            if (value === undefined) {
+                self.deleteProperty(overlaysNode, shardId);
+            } else {
+                self.setProperty(overlaysNode, shardId, value);
+            }
+
+            newData = getOverlayData(node);
+            if (newData !== oldData) {
+                node.overlays = Object.assign({}, node.overlays);
+                node.overlayMutations = Object.assign({}, node.overlayMutations);
+                node.overlayInitials = Object.assign({}, node.overlayInitials);
+                keepShardsWithData(node, newData);
+            }
+        }
+
+        function copyOfShards(kept) {
+            var copy = {
+                    overlays: {},
+                    overlayMutations: Object.assign({}, kept.overlayMutations),
+                    overlayInitials: Object.assign({}, kept.overlayInitials)
+                },
+                shardId;
+
+            for (shardId in kept.overlays) {
+                // Only a shard that is being changed is written in place.
+                copy.overlays[shardId] = kept.overlayMutations[shardId] === true ?
+                    JSON.parse(JSON.stringify(kept.overlays[shardId])) : kept.overlays[shardId];
+            }
+
+            return copy;
+        }
+
+        // `newData` is a copy of `data` (the data of a node with everything below it that is
+        // in memory): the shards kept with the overlay data in the original are kept with the
+        // matching overlay data of the copy as well.
+        function keepShardsWithCopiedData(data, newData, isTop) {
+            var overlayData,
+                kept,
+                key;
+
+            if (data === null || typeof data !== 'object' || newData === null || typeof newData !== 'object') {
+                return;
+            }
+
+            // Below the copied node only changed data has to be checked: a node with unchanged
+            // data gets its shards from the storage whenever it is loaded.
+            if (isTop !== true && data[CONSTANTS.MUTABLE_PROPERTY] !== true) {
+                return;
+            }
+
+            overlayData = data[CONSTANTS.OVERLAYS_PROPERTY];
+            if (overlayData !== null && typeof overlayData === 'object') {
+                kept = _shardsOfData.get(overlayData);
+                if (kept && newData[CONSTANTS.OVERLAYS_PROPERTY] !== null &&
+                    typeof newData[CONSTANTS.OVERLAYS_PROPERTY] === 'object') {
+                    _shardsOfData.set(newData[CONSTANTS.OVERLAYS_PROPERTY], copyOfShards(kept));
+                }
+            }
+
+            for (key in data) {
+                if (key !== CONSTANTS.OVERLAYS_PROPERTY && data[key] !== null && typeof data[key] === 'object') {
+                    keepShardsWithCopiedData(data[key], newData[key], false);
+                }
+            }
+        }
+
+        function setCopiedData(newNode, node) {
+            var data = innerCore.normalize(node).data,
+                newData = innerCore.copyData(node);
+
+            keepShardsWithCopiedData(data, newData, true);
+            innerCore.setData(newNode, newData);
         }
 
         function updateSmallestOverlayShardIndex(node) {
@@ -162,10 +306,15 @@ define([
                 return node;
             }
 
-            var overlays = self.getProperty(node, CONSTANTS.OVERLAYS_PROPERTY),
+            var overlays = getOverlayData(node),
                 shardId,
                 shardIds = [],
                 loadPromises = [];
+
+            // hasShardedOverlays has already given the node the shards kept with this data.
+            if (_shardsOfData.has(overlays)) {
+                return node;
+            }
 
             for (shardId in overlays) {
                 if (REGEXP.DB_HASH.test(overlays[shardId]) === true) {
@@ -177,6 +326,11 @@ define([
             return TASYNC.call(function (overlayShards) {
                 var i;
 
+                // The node may have been used and changed while its shards were loading.
+                if (hasShardedOverlays(node) !== true || _shardsOfData.has(getOverlayData(node))) {
+                    return node;
+                }
+
                 node.overlays = {};
                 node.overlayMutations = {};
                 node.overlayInitials = {};
@@ -186,6 +340,7 @@ define([
                     node.overlayInitials[shardId] = overlayShards[i];
                     node.overlayMutations[shardId] = false;
                 }
+                keepShardsWithData(node);
                 updateSmallestOverlayShardIndex(node);
                 return node;
             }, TASYNC.lift(loadPromises));
@@ -207,20 +362,18 @@ define([
                 };
 
             newShardObject[self.ID_NAME] = '';
+            setShardEntry(node, shardId, null);
             node.overlays[shardId] = newShardObject;
             node.overlayMutations[shardId] = true;
 
-            self.setProperty(overlaysNode, shardId, null);
             return shardId;
         }
 
         function removeOverlayShard(node, shardId) {
             // At this point the node should always be mutated.
-            var overlaysNode = self.getChild(node, CONSTANTS.OVERLAYS_PROPERTY);
-
+            setShardEntry(node, shardId, undefined);
             delete node.overlays[shardId];
             delete node.overlayMutations[shardId];
-            self.deleteProperty(overlaysNode, shardId);
         }
 
         function transformOverlays(node) {
@@ -239,6 +392,7 @@ define([
             node.overlayMutations = {};
             node.overlayInitials = {};
             node.minimalOverlayShardId = null;
+            keepShardsWithData(node);
             for (source in originalOverlays) {
                 if (source !== CONSTANTS.MUTABLE_PROPERTY) {
                     for (name in originalOverlays[source]) {
@@ -265,13 +419,10 @@ define([
         }
 
         function ensureOverlayShardMutated(node, shardId) {
-            var overlayNode;
-
             if (node.overlayMutations[shardId] !== true) {
+                setShardEntry(node, shardId, null);
                 node.overlayMutations[shardId] = true;
                 node.overlays[shardId] = JSON.parse(JSON.stringify(node.overlays[shardId]));
-                overlayNode = self.getChild(node, CONSTANTS.OVERLAYS_PROPERTY);
-                self.setProperty(overlayNode, shardId, null);
             }
         }
 
@@ -306,6 +457,11 @@ define([
                 }
             }
 
+            // The smallest shard is noted on the node object, which may not be the one that removed it.
+            if (Object.hasOwn(node.overlays, node.minimalOverlayShardId) === false) {
+                updateSmallestOverlayShardIndex(node);
+            }
+
             putEntryIntoOverlayShard(node, node.minimalOverlayShardId, source, name, target);
         }
 
@@ -332,7 +488,7 @@ define([
                 shardId,
                 source,
                 hash,
-                overlayNode,
+                childData,
                 shouldUpdateSmallest = false,
                 i;
 
@@ -343,12 +499,19 @@ define([
             relids = self.getChildrenRelids(node);
 
             for (i = 0; i < relids.length; i += 1) {
-                if (self.childLoaded(node, relids[i]) === true) {
+                // Every changed child is visited, not only the loaded ones: a child detached by
+                // aging can have shards to save as well.
+                childData = self.getProperty(node, relids[i]);
+                if (childData !== null && typeof childData === 'object' &&
+                    childData[CONSTANTS.MUTABLE_PROPERTY] === true) {
                     persistShardedOverlays(self.getChild(node, relids[i]), stackedObjects);
                 }
             }
 
-            overlayNode = self.getChild(node, CONSTANTS.OVERLAYS_PROPERTY);
+            if (hasShardedOverlays(node) !== true) {
+                return;
+            }
+
             for (shardId in node.overlayMutations) {
                 // We only remove shards if they were empty at loading as well. Otherwise
                 // node eventing would be impossible.
@@ -380,7 +543,7 @@ define([
                         newData: node.overlays[shardId]
                     };
 
-                    self.setProperty(overlayNode, shardId, hash);
+                    setShardEntry(node, shardId, hash);
                     shouldUpdateSmallest = true;
                 } else if (node.overlays[shardId].itemCount === 0) {
                     removeOverlayShard(node, shardId);
@@ -885,7 +1048,7 @@ define([
 
                 newNode = self.createChild(parent, takenRelids, relidLength);
                 innerCore.setHashed(newNode, true);
-                innerCore.setData(newNode, innerCore.copyData(node));
+                setCopiedData(newNode, node);
 
                 ancestorNewPath = innerCore.getPath(newNode, ancestor);
 
@@ -944,7 +1107,7 @@ define([
                 }
             } else {
                 newNode = innerCore.createRoot();
-                innerCore.setData(newNode, innerCore.copyData(node));
+                setCopiedData(newNode, node);
             }
 
             if (node.inverseOverlaysMutable) {
@@ -954,12 +1117,8 @@ define([
             }
             newNode.inverseOverlaysMutable = node.inverseOverlaysMutable;
 
-            if (hasShardedOverlays(node)) {
-                // Copy the shards-info for nodes with sharded overlay #1343
-                newNode.overlays = JSON.parse(JSON.stringify(node.overlays));
-                newNode.overlayMutations = JSON.parse(JSON.stringify(node.overlayMutations));
-                newNode.minimalOverlayShardId = node.minimalOverlayShardId;
-            }
+            // The copy has the shards of the node (#1343): they are kept with its data.
+            hasShardedOverlays(newNode);
 
             var root = self.getRoot(newNode);
             root.initial[self.getPath(newNode)] = root.initial[self.getPath(node)];
@@ -1193,7 +1352,7 @@ define([
             resetChildrenRelids(parent);
 
             innerCore.setHashed(node, true);
-            innerCore.setData(node, innerCore.copyData(oldNode));
+            setCopiedData(node, oldNode);
 
             ancestorNewPath = innerCore.getPath(node, ancestor);
 

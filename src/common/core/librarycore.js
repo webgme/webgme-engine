@@ -942,11 +942,22 @@ define([
             root.childrenRelids = null;
 
             return TASYNC.call(function (newLibraryRoot) {
-                return TASYNC.call(function (libraryNodes) {
-                    var inMeta = self.getMemberPaths(newLibraryRoot, CONSTANTS.META_SET_NAME),
-                        libraryInfoAttribute = libraryInfo;
-                        //remove the libraryRoot from the libraryNodes
-                    libraryNodes.shift();
+                // Only the nodes that are used here get loaded: the children of the library root
+                // and its meta nodes. The whole tree of a library, with every inherited child in
+                // it, can be far larger than what is stored of it.
+                var inMeta = self.getMemberPaths(newLibraryRoot, CONSTANTS.META_SET_NAME),
+                    libraryPath = self.getPath(newLibraryRoot),
+                    metaLoads = [],
+                    i;
+
+                for (i = 0; i < inMeta.length; i += 1) {
+                    if (inMeta[i] !== libraryPath) {
+                        metaLoads.push(self.loadByPath(root, inMeta[i]));
+                    }
+                }
+
+                return TASYNC.call(function (libraryChildren, metaNodes) {
+                    var libraryInfoAttribute = libraryInfo;
 
                     //set the name of the library root
                     innerCore.setAttribute(newLibraryRoot, 'name', name);
@@ -955,21 +966,20 @@ define([
                     libraryInfoAttribute.hash = libraryRootHash;
                     innerCore.setAttribute(newLibraryRoot, '_libraryInfo', libraryInfoAttribute);
 
-                    if (libraryNodes.length > 0) {
+                    if (libraryChildren.length > 0) {
                         //connect the FCO as base of libraryFCO
-                        innerCore.setBase(self.getBaseRoot(libraryNodes[0]), self.getFCO(root));
+                        innerCore.setBase(self.getBaseRoot(libraryChildren[0]), self.getFCO(root));
 
                         //adding nodes to the global META
-                        var i;
-                        for (i = 0; i < libraryNodes.length; i += 1) {
-                            if (inMeta.indexOf(self.getPath(libraryNodes[i])) !== -1) {
-                                innerCore.addMember(root, CONSTANTS.META_SET_NAME, libraryNodes[i]);
+                        for (i = 0; i < metaNodes.length; i += 1) {
+                            if (metaNodes[i]) {
+                                innerCore.addMember(root, CONSTANTS.META_SET_NAME, metaNodes[i]);
                             }
                         }
                     }
                     //refreshing libraryInfo
                     root.libraryRoots[name] = newLibraryRoot;
-                }, self.loadSubTree(newLibraryRoot));
+                }, self.loadChildren(newLibraryRoot), TASYNC.lift(metaLoads));
             }, self.loadChild(root, libraryRelid));
         };
 
