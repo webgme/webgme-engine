@@ -3993,7 +3993,8 @@ define([
 
         /**
          * The function traverses the sub-tree of the project starting with the given root and calls the
-         * visit function for every node.
+         * visit function for every node. The nodes are visited in the order their loading was started, even
+         * when they are loaded in parallel.
          *
          * @param {module:Core~Node} root - the root node of the sub-tree that needs to be traversed.
          * @param {object} options - parameters to control the traversing.

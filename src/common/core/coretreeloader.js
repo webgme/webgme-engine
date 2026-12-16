@@ -72,8 +72,12 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                 ongoingVisits = 0,
                 error = null,
                 projectRoot = self.getRoot(root),
-                timerId,
+                visitQueue = [],
+                isLoading = false,
+                isScheduled = false,
+                isFinished = false,
                 addToQueue,
+                scheduleLoadNext,
                 loadByPath = TASYNC.unwrap(self.loadByPath),
                 extendLoadQueue = function (node) {
                     var keys = self.getChildrenPaths(node),
@@ -92,6 +96,7 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                     if (error && options.stopOnError) {
                         loadQueue = [];
                     }
+                    scheduleLoadNext();
                 },
                 nodeLoaded = function (err, node) {
                     error = error || err;
@@ -104,7 +109,46 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                     } else {
                         visitFn(node, visitNext);
                     }
+                },
+                loadNode = function (path) {
+                    var loading = {isLoaded: false, err: null, node: null},
+                        first;
+
+                    // Nodes are visited in the order their loading started, whichever arrives first.
+                    visitQueue.push(loading);
+                    loadByPath(projectRoot, path, function (err, node) {
+                        loading.isLoaded = true;
+                        loading.err = err;
+                        loading.node = node;
+                        while (visitQueue.length > 0 && visitQueue[0].isLoaded) {
+                            first = visitQueue.shift();
+                            nodeLoaded(first.err, first.node);
+                        }
+                    });
+                },
+                loadNext = function () {
+                    isScheduled = false;
+                    isLoading = true;
+                    while (loadQueue.length > 0 && ongoingVisits < options.maxParallelLoad &&
+                        (!error || options.stopOnError === false)) {
+                        ongoingVisits += 1;
+                        loadNode(loadQueue.shift());
+                    }
+                    isLoading = false;
+
+                    if (loadQueue.length === 0 && ongoingVisits === 0 && !isFinished) {
+                        isFinished = true;
+                        callback(error);
+                    }
                 };
+
+            scheduleLoadNext = function () {
+                // Never from inside a visit: the next load starts once the caller has returned.
+                if (!isLoading && !isScheduled) {
+                    isScheduled = true;
+                    Promise.resolve().then(loadNext);
+                }
+            };
 
             options = options || {};
             options.maxParallelLoad = options.maxParallelLoad || 100; //the amount of nodes we preload
@@ -127,17 +171,7 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                 loadQueue.unshift(self.getPath(root));
             }
 
-            timerId = setInterval(function () {
-                if (loadQueue.length === 0 && ongoingVisits === 0) {
-                    clearInterval(timerId);
-                    callback(error);
-                } else if (loadQueue.length > 0 && ongoingVisits < options.maxParallelLoad &&
-                    (!error || options.stopOnError === false)) {
-                    ongoingVisits += 1;
-                    loadByPath(projectRoot, loadQueue.shift(), nodeLoaded);
-                }
-            }, 0);
-
+            scheduleLoadNext();
         }
 
         this.traverse = TASYNC.wrap(traverse);

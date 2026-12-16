@@ -16,6 +16,7 @@ describe('tree loading functions', function () {
         storage,
         projectName = 'treeLoaderProj',
         core,
+        project,
         rootNode,
         baseRootHash,
         gmeAuth,
@@ -39,6 +40,7 @@ describe('tree loading functions', function () {
             })
             .then(function (result) {
                 core = result.core;
+                project = result.project;
                 rootNode = result.rootNode;
                 baseRootHash = result.rootHash;
                 return testFixture.importProject(storage, {
@@ -160,6 +162,186 @@ describe('tree loading functions', function () {
             .then(function () {
                 expect(arrayDFS).to.have.length(118);
                 expect(arrayBFS[50]).not.to.equal(arrayDFS[50]);
+            })
+            .nodeify(done);
+    });
+
+    // The order traverse promises, written as a plain walk over already loaded nodes.
+    function getExpectedOrder(core, root, order) {
+        var queue = core.getChildrenPaths(root),
+            rootPath = core.getPath(root),
+            result = [],
+            path;
+
+        queue.unshift(rootPath);
+        return core.loadSubTree(root)
+            .then(function (nodes) {
+                var nodeByPath = {};
+
+                nodes.forEach(function (node) {
+                    nodeByPath[core.getPath(node)] = node;
+                });
+
+                while (queue.length > 0) {
+                    path = queue.shift();
+                    result.push(path);
+                    if (path !== rootPath) {
+                        core.getChildrenPaths(nodeByPath[path]).forEach(function (childPath) {
+                            if (order === 'DFS') {
+                                queue.unshift(childPath);
+                            } else {
+                                queue.push(childPath);
+                            }
+                        });
+                    }
+                }
+
+                return result;
+            });
+    }
+
+    function getTraverseOrder(core, root, options) {
+        var result = [];
+
+        return core.traverse(root, options, function (node, next) {
+            result.push(core.getPath(node));
+            next();
+        })
+            .then(function () {
+                return result;
+            });
+    }
+
+    // A core whose objects arrive after a delay that differs from object to object.
+    function getSlowCore() {
+        var Core = testFixture.requirejs('common/core/coreQ'),
+            slowProject = Object.create(project);
+
+        slowProject.loadObject = function (hash, callback) {
+            setTimeout(function () {
+                project.loadObject(hash, callback);
+            }, parseInt(hash.substr(1, 4), 16) % 8);
+        };
+
+        return new Core(slowProject, {globConf: gmeConfig, logger: logger.fork('slowCore')});
+    }
+
+    it('should visit breadth first in the order of the children paths', function (done) {
+        var expected;
+
+        getExpectedOrder(core, rootNode, 'BFS')
+            .then(function (expected_) {
+                expected = expected_;
+                expect(expected).to.have.length(118);
+                return getTraverseOrder(core, rootNode, {order: 'BFS'});
+            })
+            .then(function (visited) {
+                expect(visited).to.deep.equal(expected);
+                return getTraverseOrder(core, rootNode, {order: 'BFS', maxParallelLoad: 1});
+            })
+            .then(function (visited) {
+                expect(visited).to.deep.equal(expected);
+                return getTraverseOrder(core, rootNode, null);
+            })
+            .then(function (visited) {
+                expect(visited).to.deep.equal(expected);
+            })
+            .nodeify(done);
+    });
+
+    it('should visit depth first in the order it always had', function (done) {
+        var expected;
+
+        getExpectedOrder(core, rootNode, 'DFS')
+            .then(function (expected_) {
+                expected = expected_;
+                expect(expected).to.have.length(118);
+                return getTraverseOrder(core, rootNode, {order: 'DFS'});
+            })
+            .then(function (visited) {
+                expect(visited).to.deep.equal(expected);
+            })
+            .nodeify(done);
+    });
+
+    it('should keep the order when the objects arrive in another order', function (done) {
+        var slowCore = getSlowCore(),
+            expectedBFS,
+            expectedDFS;
+
+        Q.all([getExpectedOrder(core, rootNode, 'BFS'), getExpectedOrder(core, rootNode, 'DFS')])
+            .then(function (expected) {
+                expectedBFS = expected[0];
+                expectedDFS = expected[1];
+                return slowCore.loadRoot(baseRootHash);
+            })
+            .then(function (slowRoot) {
+                return getTraverseOrder(slowCore, slowRoot, {order: 'BFS'});
+            })
+            .then(function (visited) {
+                expect(visited).to.deep.equal(expectedBFS);
+                slowCore = getSlowCore();
+                return slowCore.loadRoot(baseRootHash);
+            })
+            .then(function (slowRoot) {
+                return getTraverseOrder(slowCore, slowRoot, {order: 'DFS'});
+            })
+            .then(function (visited) {
+                expect(visited).to.deep.equal(expectedDFS);
+            })
+            .nodeify(done);
+    });
+
+    it('should not start a visit before traverse returns or inside next', function (done) {
+        var isInside = false,
+            hasReturned = false,
+            visits = 0;
+
+        core.traverse(rootNode, null, function (node, next) {
+            expect(hasReturned).to.equal(true);
+            expect(isInside).to.equal(false);
+            isInside = true;
+            visits += 1;
+            next();
+            isInside = false;
+        }, function (err) {
+            try {
+                expect(err).to.equal(null);
+                expect(isInside).to.equal(false);
+                expect(visits).to.equal(118);
+                done();
+            } catch (e) {
+                done(e);
+            }
+        });
+        hasReturned = true;
+    });
+
+    it('should traverse when the visits finish later and in another order', function (done) {
+        var started = [],
+            finished = [],
+            ongoing = 0,
+            maxOngoing = 0;
+
+        core.traverse(rootNode, {maxParallelLoad: 5}, function (node, next) {
+            var path = core.getPath(node);
+
+            started.push(path);
+            ongoing += 1;
+            maxOngoing = Math.max(maxOngoing, ongoing);
+            setTimeout(function () {
+                ongoing -= 1;
+                finished.push(path);
+                next();
+            }, started.length % 3);
+        })
+            .then(function () {
+                return getExpectedOrder(core, rootNode, 'BFS');
+            })
+            .then(function (expected) {
+                expect(maxOngoing).to.equal(5);
+                expect(finished).to.have.length(118);
+                expect(started.slice().sort()).to.deep.equal(expected.slice().sort());
             })
             .nodeify(done);
     });
