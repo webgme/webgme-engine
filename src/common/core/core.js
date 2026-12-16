@@ -204,6 +204,15 @@ define([
 
     function ensureNode(input, nameOfInput, isAsync) {
         var error;
+        if (input && input.base === undefined && typeof input.unboundBy === 'string') {
+            error = new CoreIllegalArgumentError('Parameter \'' + nameOfInput + '\' is a node that was loaded ' +
+                'before the base of [' + input.unboundBy + '] was changed: load it again.');
+            if (isAsync) {
+                return error;
+            } else {
+                throw error;
+            }
+        }
         if (isValidNode(input) === false) {
             error = new CoreIllegalArgumentError('Parameter \'' + nameOfInput + '\' is not a valid node.');
             if (isAsync) {
@@ -1476,8 +1485,10 @@ define([
         };
 
         /**
-         * Sets the base node of the given node. The function doesn't touch the properties or the children of the node
-         * so it can cause META rule violations that needs to be corrected manually.
+         * Sets the base node of the given node. The function doesn't touch the properties of the node
+         * so it can cause META rule violations that needs to be corrected manually. The children created in the node
+         * are kept (one gets a new relid if the new base has a child at its relid). The inherited children of the
+         * node, and the nodes that depend on those, have to be loaded again if they were loaded before the change.
          * @param {module:Core~Node} node - the node in question.
          * @param {module:Core~Node|null} base - the new base.
          *

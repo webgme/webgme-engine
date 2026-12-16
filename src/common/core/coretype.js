@@ -1332,21 +1332,269 @@ define([
             return result;
         };
 
+        // The relids of the children with data that setBase(node, base) removes, and of those it moves.
+        function getChildrenAffectedByNewBase(node, base) {
+            var plan = {remove: [], move: []},
+                parent = self.getParent(node),
+                oldBase = self.getBase(node),
+                nodeChildren,
+                oldBaseChildren,
+                baseChildren,
+                relid,
+                i;
+
+            if (!base || !parent || self.getPath(self.getBase(parent)) === self.getPath(self.getParent(base))) {
+                return plan;
+            }
+
+            // The list is cached, and the cache is not dropped when an inherited child gets its first data.
+            innerCore.normalize(node).childrenRelids = null;
+            nodeChildren = self.getOwnChildrenRelids(node); // We're only interested in the children with data.
+            oldBaseChildren = oldBase ? self.getChildrenRelids(oldBase, true) : {};
+            baseChildren = self.getChildrenRelids(base, true);
+
+            for (i = 0; i < nodeChildren.length; i += 1) {
+                relid = nodeChildren[i];
+                if (oldBaseChildren[relid] === true) {
+                    if (baseChildren[relid] !== true || childHasSameOrigin(node, base, relid) === false) {
+                        plan.remove.push(relid);
+                    }
+                } else if (baseChildren[relid] === true) {
+                    plan.move.push(relid);
+                }
+            }
+
+            return plan;
+        }
+
+        function hasLoadedData(node) {
+            var data = innerCore.normalize(node).data;
+
+            return typeof data === 'object' && data !== null;
+        }
+
+        // A node that was only loaded, or was saved after that, holds nothing but its hash.
+        function hasContent(node) {
+            var data = innerCore.normalize(node).data,
+                key;
+
+            for (key in data) {
+                if (key !== innerCore.ID_NAME && key !== CONSTANTS.MUTABLE_PROPERTY) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // The paths of the inherited copies of the child that hold data or relations of their own,
+        // and of the nodes that have to be loaded before the rest can be checked.
+        function getInheritedCopiesOfChild(node, relid) {
+            var result = {withData: [], notLoaded: []},
+                root = self.getRoot(node),
+                visited = {},
+                queue = [node],
+                paths,
+                holder,
+                ancestor,
+                relids,
+                prefix,
+                i,
+                j;
+
+            visited[self.getPath(node)] = true;
+
+            while (queue.length > 0) {
+                paths = self.getInstancePaths(queue.shift());
+                for (i = 0; i < paths.length; i += 1) {
+                    if (visited[paths[i]] === true) {
+                        continue;
+                    }
+                    visited[paths[i]] = true;
+
+                    // The copy of the node at this path. The walk stops at a node whose data is not loaded:
+                    // whether anything below it has data cannot be told.
+                    relids = paths[i].split(CONSTANTS.PATH_SEP);
+                    holder = root;
+                    for (j = 1; j < relids.length && hasLoadedData(holder); j += 1) {
+                        holder = innerCore.getChild(holder, relids[j]);
+                    }
+
+                    if (hasLoadedData(holder) === false) {
+                        result.notLoaded.push(self.getPath(holder));
+                        continue;
+                    }
+
+                    if (hasLoadedData(innerCore.getChild(holder, relid)) === false) {
+                        // Saved with a hash: whether there is anything in it shows only when it is loaded.
+                        result.notLoaded.push(paths[i] + CONSTANTS.PATH_SEP + relid);
+                        continue;
+                    }
+
+                    if (hasContent(innerCore.getChild(holder, relid))) {
+                        result.withData.push(paths[i] + CONSTANTS.PATH_SEP + relid);
+                    } else {
+                        // Relations of the copy are in the overlays of the nodes above it.
+                        prefix = CONSTANTS.PATH_SEP + relid;
+                        for (ancestor = holder; ancestor; ancestor = innerCore.getParent(ancestor)) {
+                            if (self.overlayQuery(ancestor, prefix).length > 0) {
+                                result.withData.push(paths[i] + CONSTANTS.PATH_SEP + relid);
+                                break;
+                            }
+                            prefix = CONSTANTS.PATH_SEP + innerCore.getRelid(ancestor) + prefix;
+                        }
+                    }
+
+                    queue.push(holder);
+                }
+            }
+
+            return result;
+        }
+
+        // The loaded inherited children of the node (by its base and by the new one) and what is below them.
+        function getLoadedNodesBoundToBases(node, base) {
+            var relids = {},
+                oldBase = self.getBase(node),
+                attached = innerCore.normalize(node),
+                result = [],
+                stack = [],
+                keys,
+                n,
+                i,
+                key;
+
+            if (oldBase) {
+                for (key in self.getChildrenRelids(oldBase, true)) {
+                    relids[key] = true;
+                }
+            }
+            if (base) {
+                for (key in self.getChildrenRelids(base, true)) {
+                    relids[key] = true;
+                }
+            }
+
+            for (key in relids) {
+                if (attached.children[key]) {
+                    stack.push(attached.children[key]);
+                }
+            }
+
+            while (stack.length > 0) {
+                n = stack.pop();
+                result.push(n);
+                keys = Object.keys(n.children || {});
+                for (i = 0; i < keys.length; i += 1) {
+                    if (n.children[keys[i]]) {
+                        stack.push(n.children[keys[i]]);
+                    }
+                }
+            }
+
+            return result;
+        }
+
+        // The given nodes, and the loaded nodes that reach one of them through bases or parents, lose their
+        // base: they are not valid until they are loaded again.
+        function unbindNodesOfOldBase(node, bound) {
+            var nodePath = self.getPath(node),
+                staleByNode = new Map(),
+                stale = new Set(bound),
+                stack = [innerCore.normalize(innerCore.getRoot(node))],
+                keys,
+                n,
+                i;
+
+            function isStale(obj) {
+                if (!obj) {
+                    return false;
+                }
+                if (staleByNode.has(obj) === false) {
+                    staleByNode.set(obj, false);
+                    staleByNode.set(obj, isStale(obj.parent) === true || isStale(obj.base) === true);
+                }
+
+                return staleByNode.get(obj);
+            }
+
+            for (i = 0; i < bound.length; i += 1) {
+                staleByNode.set(bound[i], true);
+            }
+
+            while (stack.length > 0) {
+                n = stack.pop();
+                if (isStale(n) === true) {
+                    stale.add(n);
+                }
+                keys = Object.keys(n.children || {});
+                for (i = 0; i < keys.length; i += 1) {
+                    if (n.children[keys[i]]) {
+                        stack.push(n.children[keys[i]]);
+                    }
+                }
+            }
+
+            stale.forEach(function (obj) {
+                obj.base = undefined;
+                obj.unboundBy = nodePath;
+            });
+        }
+
+        this.getChildrenMovedByNewBase = function (node, base) {
+            return getChildrenAffectedByNewBase(node, base).move;
+        };
+
+        // Returns the children that got a new relid: {relid, path, node} with the old relid and path.
         this.setBase = function (node, base) {
+            var moved = [],
+                boundNodes;
 
             if (self.isValidNewBase(node, base) === false) {
                 throw new CoreIllegalOperationError('New base would create loop in containment/inheritance tree.');
             }
 
+            boundNodes = getLoadedNodesBoundToBases(node, base);
+
             if (base) {
-                //TODO maybe this is not the best way, needs to be double checked
                 var parent = self.getParent(node),
-                    nodeChildren = self.getOwnChildrenRelids(node), // We're only interested in the children with data.
+                    plan = getChildrenAffectedByNewBase(node, base),
                     minRelidLength = innerCore.getProperty(node, CONSTANTS.MINIMAL_RELID_LENGTH_PROPERTY) || 0,
-                    baseChildren = self.getChildrenRelids(base, true),
+                    nodeChildren,
+                    children = [],
+                    copies,
                     parentBase,
                     baseParent,
                     i;
+
+                // A child only moves when no inherited copy of it holds anything of its own: that would
+                // stay at the old relid, on the copy of the child of the new base. Checked before any change.
+                for (i = 0; i < plan.move.length; i += 1) {
+                    copies = getInheritedCopiesOfChild(node, plan.move[i]);
+                    if (copies.notLoaded.length > 0) {
+                        throw new CoreIllegalOperationError('The new base has a child at the relid [' +
+                            plan.move[i] + '] of a child created in [' + self.getPath(node) + ']: before the ' +
+                            'child gets a new relid its inherited copies have to be checked, load [' +
+                            copies.notLoaded.join(', ') + '] first.');
+                    }
+                    if (copies.withData.length > 0) {
+                        throw new CoreIllegalOperationError('The new base has a child at the relid [' +
+                            plan.move[i] + '] of a child created in [' + self.getPath(node) + '], and the ' +
+                            'child cannot get a new relid: its inherited copies hold data or relations of ' +
+                            'their own [' + copies.withData.join(', ') + '].');
+                    }
+                }
+
+                // A child can only move as a loaded node (its GUID has to be kept): checked before any change.
+                for (i = 0; i < plan.move.length; i += 1) {
+                    children.push(innerCore.childLoaded(node, plan.move[i]) ?
+                        innerCore.getChild(node, plan.move[i]) : null);
+                    if (children[i] === null || children[i].base === undefined) {
+                        throw new CoreIllegalOperationError('The new base has a child at the relid [' +
+                            plan.move[i] + '] of a child created in [' + self.getPath(node) + ']: the child ' +
+                            'has to be loaded to get a new relid, load the own children of the node first.');
+                    }
+                }
 
                 if (parent) {
                     parentBase = self.getBase(parent);
@@ -1355,13 +1603,8 @@ define([
                         //we have to set an exact pointer only if it is not inherited child
                         innerCore.setPointer(node, CONSTANTS.BASE_POINTER, base);
 
-                        for (i = 0; i < nodeChildren.length; i += 1) {
-                            if (baseChildren[nodeChildren[i]] && childHasSameOrigin(node, base, nodeChildren[i])) {
-                                // Currently we only keep the children data for children with same origin.
-                                // Meaning we delete all other children (including those that were created in node).
-                            } else {
-                                innerCore.deleteChild(node, nodeChildren[i]);
-                            }
+                        for (i = 0; i < plan.remove.length; i += 1) {
+                            innerCore.deleteChild(node, plan.remove[i]);
                         }
                     } else {
                         innerCore.deletePointer(node, CONSTANTS.BASE_POINTER); //we remove the pointer just in case
@@ -1372,6 +1615,23 @@ define([
                 }
 
                 node.base = base;
+
+                // Every relid of the node and of the new base is taken, so each of these gets a new one.
+                for (i = 0; i < children.length; i += 1) {
+                    moved.push({
+                        relid: plan.move[i],
+                        path: self.getPath(children[i]),
+                        node: self.moveNode(children[i], node)
+                    });
+                }
+
+                if (moved.length > 0) {
+                    logger.warn('setBase of [' + self.getPath(node) + '] to [' + self.getPath(base) + '] gave a ' +
+                        'new relid to ' + moved.length + ' created child(ren): the new base has a child at [' +
+                        plan.move.join(', ') + ']');
+                }
+
+                nodeChildren = self.getOwnChildrenRelids(node);
 
                 // Handle the minimal new length propagation to the new base chain.
                 for (i = 0; i < nodeChildren.length; i += 1) {
@@ -1389,6 +1649,10 @@ define([
                 innerCore.setPointer(node, CONSTANTS.BASE_POINTER, null);
                 node.base = null;
             }
+
+            unbindNodesOfOldBase(node, boundNodes);
+
+            return moved;
         };
 
         // FIXME: Do we really need both of these??

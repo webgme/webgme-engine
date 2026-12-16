@@ -112,6 +112,22 @@ define([
 
             return moved;
         };
+
+        // A child that gets a new relid at setBase is under its new path in the cache.
+        this.setBase = function (node, base) {
+            var root = self.getRoot(node),
+                moved = innerCore.setBase(node, base),
+                i;
+
+            for (i = 0; i < moved.length; i += 1) {
+                if (root.metaNodes[moved[i].path]) {
+                    delete root.metaNodes[moved[i].path];
+                    root.metaNodes[self.getPath(moved[i].node)] = moved[i].node;
+                }
+            }
+
+            return moved;
+        };
         //</editor-fold>
 
         //<editor-fold=Added Methods>
