@@ -1625,6 +1625,12 @@ define([
                     });
                 }
 
+                if (moved.length > 0) {
+                    logger.warn('setBase of [' + self.getPath(node) + '] to [' + self.getPath(base) + '] gave a ' +
+                        'new relid to ' + moved.length + ' created child(ren): the new base has a child at [' +
+                        plan.move.join(', ') + ']');
+                }
+
                 nodeChildren = self.getOwnChildrenRelids(node);
 
                 // Handle the minimal new length propagation to the new base chain.

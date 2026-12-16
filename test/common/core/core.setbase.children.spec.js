@@ -13,6 +13,7 @@ describe('core setBase and the children of the node', function () {
         storage,
         project,
         core,
+        warnings = [],
         gmeAuth;
 
     before(function (done) {
@@ -26,10 +27,21 @@ describe('core setBase and the children of the node', function () {
                 return storage.createProject({projectName: projectName});
             })
             .then(function (dbProject) {
+                var coreLogger = logger.fork('core'),
+                    warn = coreLogger.warn;
+
+                coreLogger.warn = function (message) {
+                    warnings.push(message);
+                    return warn.apply(coreLogger, arguments);
+                };
                 project = dbProject;
-                core = new Core(project, {globConf: gmeConfig, logger: logger.fork('core')});
+                core = new Core(project, {globConf: gmeConfig, logger: coreLogger});
             })
             .nodeify(done);
+    });
+
+    beforeEach(function () {
+        warnings = [];
     });
 
     after(function (done) {
@@ -203,6 +215,9 @@ describe('core setBase and the children of the node', function () {
                 return setNewBase(root);
             })
             .then(function () {
+                expect(warnings, 'one warning for the created child that got a new relid').to.have.length(1);
+                expect(warnings[0]).to.equal('setBase of [/I] to [/L] gave a new relid to 1 created ' +
+                    'child(ren): the new base has a child at [u]');
                 return expectAfterNewBase(model.root, model.guids);
             })
             .then(function () {
@@ -250,6 +265,7 @@ describe('core setBase and the children of the node', function () {
                 expect(function () {
                     core.setBase(nodes[0], nodes[1]);
                 }).to.throw(/load/i);
+                expect(warnings, 'no warning when nothing moved').to.deep.equal([]);
                 expect(core.getPath(core.getBase(nodes[0]))).to.equal('/D');
                 return Q.ninvoke(core, 'loadChildren', nodes[0]);
             })
@@ -317,6 +333,7 @@ describe('core setBase and the children of the node', function () {
             })
             .then(function (i) {
                 core.setBase(i, null);
+                expect(warnings, 'no warning when nothing moved').to.deep.equal([]);
                 expect(core.getBase(i)).to.equal(null);
                 expect(core.getOwnChildrenRelids(i)).to.have.members(['k', 'u', 'a', 'b', 'x']);
             })
