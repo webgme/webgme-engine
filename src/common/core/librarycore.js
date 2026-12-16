@@ -155,7 +155,7 @@ define([
                 i;
 
             for (i = 0; i < overlayItems.length; i += 1) {
-                if (overlayItems[i].s === path || overlayItems.t === path) {
+                if (overlayItems[i].s === path || overlayItems[i].t === path) {
                     self.overlayRemove(root, overlayItems[i].s, overlayItems[i].n, overlayItems[i].t);
                 }
             }
