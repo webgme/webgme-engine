@@ -31,6 +31,7 @@ describe('coretype', function () {
         projectId = testFixture.projectName2Id(projectName),
         core,
         root,
+        project,
         gmeAuth;
 
     before(function (done) {
@@ -59,8 +60,8 @@ describe('coretype', function () {
             .then(function (dbProject) {
                 var base,
                     bChild,
-                    instance,
-                    project = new testFixture.Project(dbProject, storage, logger, gmeConfig);
+                    instance;
+                project = new testFixture.Project(dbProject, storage, logger, gmeConfig);
 
                 core = new Core(project, {globConf: gmeConfig, logger: testFixture.logger.fork('coretype:core')});
                 root = core.createNode();
@@ -431,18 +432,34 @@ describe('coretype', function () {
             path = core.getPath(instA);
 
         typeA = core.moveNode(typeA, typeB);
-        typeB = core.moveNode(typeB, instA);
 
-        //we have to save and reload otherwise the base is still in the cache so it can be loaded without a problem
+        // The core refuses to move typeB into instA: instA's base (typeA) is inside typeB.
+        expect(function () {
+            core.moveNode(typeB, instA);
+        }).to.throw(/loop/);
+
         core.persist(root);
 
-        TASYNC.call(function (newroot) {
-            expect(newroot).not.to.equal(null);
-            TASYNC.call(function (node) {
-                expect(node).to.equal(null);
-                done();
-            }, core.loadByPath(newroot, path));
-        }, core.loadRoot(core.getHash(root)));
+        // Such data can still arrive (e.g. merging two moves that are each valid on their own
+        // branch): write it below the type layer, which has no inheritance check. Loading
+        // must then remove the node that contains its own base.
+        var relOptions = {globConf: gmeConfig, logger: testFixture.logger.fork('coretype:rel')},
+            relCore = new Rel(new Tree(project, relOptions), relOptions),
+            typeBPath = core.getPath(typeB);
+
+        TASYNC.call(function (relRoot) {
+            TASYNC.call(function (relTypeB, relInstA) {
+                relCore.moveNode(relTypeB, relInstA);
+                relCore.persist(relRoot);
+                TASYNC.call(function (newroot) {
+                    expect(newroot).not.to.equal(null);
+                    TASYNC.call(function (node) {
+                        expect(node).to.equal(null);
+                        done();
+                    }, core.loadByPath(newroot, path));
+                }, core.loadRoot(relCore.getHash(relRoot)));
+            }, relCore.loadByPath(relRoot, typeBPath), relCore.loadByPath(relRoot, path));
+        }, relCore.loadRoot(core.getHash(root)));
     });
 
     it('should not trigger base containment error if paths are only partially identical', function (done) {
