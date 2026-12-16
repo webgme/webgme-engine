@@ -416,4 +416,332 @@ describe('core overlay shards not persisted yet', function () {
     it('keeps persisted shards in the copy of the node', copiedOrMoved('copyNode', false, true));
     it('keeps persisted shards when the node is moved', copiedOrMoved('moveNode', false, true));
     it('keeps persisted shards when the parent of the node is moved', copiedOrMoved('moveNode', true, true));
+
+    // ---- Several nodes that get their first shards in the same transaction.
+
+    // Adds holders with COUNT children each to the model. In holder number j the child i points
+    // to the child i + j, so the relations of one holder cannot pass for those of another.
+    // With `up`, the child i of a holder that is inside another holder points to the child i of
+    // that one as well (a relation in the overlay of the outer holder). A path is given after
+    // the path of its parent, and the parent is the root or a holder.
+    function addHolders(model, paths, up) {
+        var added = [],
+            i;
+
+        paths.forEach(function (path) {
+            var outer = model.byPath[path.substring(0, path.lastIndexOf('/'))] || null,
+                holder = {
+                    path: path,
+                    step: model.holders.length + 1,
+                    outer: up === true ? outer : null,
+                    kids: []
+                },
+                k;
+
+            holder.node = core.createNode({
+                parent: outer ? outer.node : model.root,
+                base: model.fco,
+                relid: path.substring(path.lastIndexOf('/') + 1)
+            });
+            for (k = 0; k < COUNT; k += 1) {
+                holder.kids.push(core.createNode({parent: holder.node, base: model.fco, relid: 'k' + k}));
+            }
+            model.byPath[path] = holder;
+            model.holders.push(holder);
+            added.push(holder);
+        });
+
+        // In turns: the holders get their first shard, and every later one, one after the other.
+        function relate(holder) {
+            core.setPointer(holder.kids[i], 'next', holder.kids[(i + holder.step) % COUNT]);
+            if (holder.outer) {
+                core.setPointer(holder.kids[i], 'up', holder.outer.kids[i]);
+            }
+        }
+
+        for (i = 0; i < COUNT; i += 1) {
+            added.forEach(relate);
+        }
+
+        return added;
+    }
+
+    function buildMany(paths, up) {
+        var root = core.createNode(),
+            model = {
+                root: root,
+                fco: core.createNode({parent: root, base: null, relid: 'F'}),
+                holders: [],
+                byPath: {}
+            };
+
+        model.busy = core.createNode({parent: root, base: model.fco, relid: 'busy'});
+        model.other = core.createNode({parent: root, base: model.fco, relid: 'other'});
+        addHolders(model, paths, up);
+
+        return model;
+    }
+
+    // The shards of the node that exist only in memory.
+    function unsavedShards(node) {
+        var ovr = node.data.ovr;
+
+        expect(ovr.sharded).to.equal(true);
+        return Object.keys(ovr).filter(function (shardId) {
+            return ovr[shardId] === null;
+        }).length;
+    }
+
+    // What a holder has when nothing is lost and nothing is changed.
+    function full(holder) {
+        return {next: COUNT, up: holder.outer ? COUNT : 0, base: COUNT, extra: 0};
+    }
+
+    // What the holders have, read through the given children (one list for each holder). The
+    // paths are taken from where the children are, so this reads a copy of the holders as well.
+    function countsFor(model, kidsOfHolders) {
+        return model.holders.map(function (holder, j) {
+            var kids = kidsOfHolders[j],
+                counts = {next: 0, up: 0, base: 0, extra: 0},
+                path = core.getPath(core.getParent(kids[0])),
+                outerPath = core.getPath(core.getParent(core.getParent(kids[0])));
+
+            kids.forEach(function (kid, i) {
+                if (core.getPointerPath(kid, 'next') === path + '/k' + ((i + holder.step) % COUNT)) {
+                    counts.next += 1;
+                }
+                if (holder.outer && core.getPointerPath(kid, 'up') === outerPath + '/k' + i) {
+                    counts.up += 1;
+                }
+                if (core.getPointerPath(kid, 'base') === '/F') {
+                    counts.base += 1;
+                }
+            });
+            if (core.getPointerPath(kids[0], 'extra') === path + '/k1') {
+                counts.extra += 1;
+            }
+
+            return counts;
+        });
+    }
+
+    function heldKids(model) {
+        return model.holders.map(function (holder) {
+            return holder.kids;
+        });
+    }
+
+    // The children k0, k1, ... of every holder, loaded from `root`. With `from` and `to` the
+    // holders are looked for where a copy or a move of the node at `from` has put them.
+    function loadKids(root, model, from, to) {
+        return Q.all(model.holders.map(function (holder) {
+            return load(root, from ? to + holder.path.substring(from.length) : holder.path)
+                .then(function (node) {
+                    expect(node).not.to.equal(null);
+                    return Q.ninvoke(core, 'loadChildren', node);
+                })
+                .then(function (children) {
+                    var kids = [];
+
+                    children.forEach(function (child) {
+                        var relid = core.getRelid(child);
+                        if (/^k\d+$/.test(relid)) {
+                            kids[Number(relid.substring(1))] = child;
+                        }
+                    });
+                    expect(Object.keys(kids)).to.have.length(COUNT);
+
+                    return kids;
+                });
+        }));
+    }
+
+    // What the holders have as stored: read from a newly loaded root.
+    function storedCounts(rootHash, model, from, to) {
+        return Q.ninvoke(core, 'loadRoot', rootHash)
+            .then(function (root) {
+                return loadKids(root, model, from, to);
+            })
+            .then(function (kids) {
+                return countsFor(model, kids);
+            });
+    }
+
+    function expectFirstShardsEverywhere(model) {
+        expect(unsavedShards(model.root)).to.be.at.least(2);
+        model.holders.forEach(function (holder) {
+            expect(unsavedShards(holder.node)).to.be.at.least(2);
+        });
+        expect(countsFor(model, heldKids(model))).to.eql(model.holders.map(full));
+    }
+
+    // `how`: 'persist' - nothing happens before the persist; 'reload' - every holder is loaded
+    // again; 'age' - every holder is detached by aging; 'twin' - every holder is detached by
+    // aging and loaded again as another object. After a load every holder gets one more
+    // relation and the last holder loses one.
+    function severalNodes(paths, how, up) {
+        return function (done) {
+            var model = buildMany(paths, up),
+                expected = model.holders.map(full);
+
+            expectFirstShardsEverywhere(model);
+
+            Q()
+                .then(function () {
+                    if (how === 'age' || how === 'twin') {
+                        age(model);
+                        model.holders.forEach(function (holder) {
+                            expect(holder.node.children).to.equal(null);
+                        });
+                    }
+                    if (how === 'persist' || how === 'age') {
+                        return;
+                    }
+
+                    // One after the other, then all of them at once (with their children).
+                    return model.holders.reduce(function (sofar, holder) {
+                        return sofar
+                            .then(function () {
+                                return load(model.root, holder.path);
+                            })
+                            .then(function (node) {
+                                expect(node === holder.node).to.equal(how === 'reload');
+                            });
+                    }, Q())
+                        .then(function () {
+                            return loadKids(model.root, model);
+                        })
+                        .then(function (kids) {
+                            var last = model.holders.length - 1;
+
+                            expect(countsFor(model, kids)).to.eql(expected);
+                            expect(countsFor(model, heldKids(model))).to.eql(expected);
+
+                            kids.forEach(function (kidsOfHolder, j) {
+                                core.setPointer(kidsOfHolder[0], 'extra', kidsOfHolder[1]);
+                                expected[j].extra = 1;
+                            });
+                            core.deletePointer(kids[last][2], 'next');
+                            expected[last].next -= 1;
+
+                            expect(countsFor(model, kids)).to.eql(expected);
+                            expect(countsFor(model, heldKids(model))).to.eql(expected);
+                        });
+                })
+                .then(function () {
+                    return persisted(model.root);
+                })
+                .then(function (rootHash) {
+                    return storedCounts(rootHash, model);
+                })
+                .then(function (stored) {
+                    expect(stored).to.eql(expected);
+                })
+                .nodeify(done);
+        };
+    }
+
+    var SIBLINGS = ['/a', '/b', '/c'],
+        NESTED = ['/a', '/a/b', '/a/b/c'];
+
+    it('keeps the first shards of several nodes of one transaction', severalNodes(SIBLINGS, 'persist'));
+    it('keeps them when the nodes are loaded again', severalNodes(SIBLINGS, 'reload'));
+    it('keeps them when the nodes are detached by aging and persisted', severalNodes(SIBLINGS, 'age'));
+    it('keeps them when the nodes are detached by aging and loaded again as other objects',
+        severalNodes(SIBLINGS, 'twin'));
+
+    it('keeps the first shards of nodes inside each other', severalNodes(NESTED, 'persist', true));
+    it('keeps them when the nodes inside each other are loaded again', severalNodes(NESTED, 'reload', true));
+    it('keeps them when the nodes inside each other are detached by aging and persisted',
+        severalNodes(NESTED, 'age', true));
+    it('keeps them when the nodes inside each other are detached by aging and loaded again as other objects',
+        severalNodes(NESTED, 'twin', true));
+
+    // /top with two holders in it, a holder itself: copied or moved before the first persist.
+    function severalNodesCopiedOrMoved(method) {
+        return function (done) {
+            var model = buildMany(['/top', '/top/a', '/top/b'], true),
+                all = model.holders.map(full),
+                expected = model.holders.map(full),
+                isCopy = method === 'copyNode',
+                target,
+                madePath;
+
+            expectFirstShardsEverywhere(model);
+            target = core.createNode({parent: model.root, base: model.fco, relid: 'target'});
+            madePath = core.getPath(core[method](model.holders[0].node, target));
+
+            loadKids(model.root, model, '/top', madePath)
+                .then(function (kids) {
+                    expect(countsFor(model, kids)).to.eql(all);
+                    if (isCopy) {
+                        expect(countsFor(model, heldKids(model))).to.eql(all);
+                    }
+
+                    // One holder of the three is changed, where the copy or the move has put it.
+                    core.setPointer(kids[1][0], 'extra', kids[1][1]);
+                    core.deletePointer(kids[1][2], 'next');
+                    expected[1].extra = 1;
+                    expected[1].next -= 1;
+
+                    expect(countsFor(model, kids)).to.eql(expected);
+                    if (isCopy) {
+                        expect(countsFor(model, heldKids(model))).to.eql(all);
+                    }
+
+                    return persisted(model.root);
+                })
+                .then(function (rootHash) {
+                    return Q.all([
+                        storedCounts(rootHash, model, '/top', madePath),
+                        isCopy ? storedCounts(rootHash, model) : null
+                    ]);
+                })
+                .then(function (stored) {
+                    expect(stored[0]).to.eql(expected);
+                    if (isCopy) {
+                        expect(stored[1]).to.eql(all);
+                    }
+                })
+                .nodeify(done);
+        };
+    }
+
+    it('keeps the first shards of several nodes in the copy of their parent', severalNodesCopiedOrMoved('copyNode'));
+    it('keeps the first shards of several nodes when their parent is moved', severalNodesCopiedOrMoved('moveNode'));
+
+    it('keeps the first shards of a node next to changed and unchanged persisted shards of others', function (done) {
+        var model = buildMany(['/a', '/b']),
+            expected;
+
+        expectFirstShardsEverywhere(model);
+        persisted(model.root)
+            .then(function () {
+                // One transaction: /c gets its first shards, /a gets a changed one, /b none.
+                addHolders(model, ['/c']);
+                core.deletePointer(model.holders[0].kids[2], 'next');
+                expected = model.holders.map(full);
+                expected[0].next -= 1;
+
+                expect(unsavedShards(model.holders[2].node)).to.be.at.least(2);
+                expect(unsavedShards(model.holders[0].node)).to.equal(1);
+                expect(unsavedShards(model.holders[1].node)).to.equal(0);
+                expect(countsFor(model, heldKids(model))).to.eql(expected);
+
+                return loadKids(model.root, model);
+            })
+            .then(function (kids) {
+                expect(countsFor(model, kids)).to.eql(expected);
+                age(model);
+
+                return persisted(model.root);
+            })
+            .then(function (rootHash) {
+                return storedCounts(rootHash, model);
+            })
+            .then(function (stored) {
+                expect(stored).to.eql(expected);
+            })
+            .nodeify(done);
+    });
 });
