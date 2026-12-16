@@ -490,6 +490,13 @@ define([
             }
         };
 
+        // The entry found for the node is the one of its base: inherited and not overridden yet.
+        function isInheritedOnlyMember(node, setName, memberPath, memberRelId) {
+            var base = innerCore.getBase(node);
+            return Boolean(base && memberRelId &&
+                getMemberRelId(base, setName, memberPath) === memberRelId);
+        }
+
         this.addMember = function (node, setName, member) {
             var setNode = getSetNodeByName(node, setName),
                 setMemberRelId = getMemberRelId(node, setName, self.getPath(member)),
@@ -498,7 +505,7 @@ define([
             if (setMemberRelId === null) {
                 createSetOnDemand(node, setName);
                 setMemberNode = innerCore.createChild(setNode, CONSTANTS.MAXIMUM_STARTING_RELID_LENGTH + 1);
-            } else if (!self.isFullyOverriddenMember(node, setName, self.getPath(member))) {
+            } else if (isInheritedOnlyMember(node, setName, self.getPath(member), setMemberRelId)) {
                 //it was an inherited member, now we override it
                 // TODO: We pin down the expected behavior here..
                 setMemberNode = innerCore.copyNode(innerCore.getChild(setNode, setMemberRelId),
