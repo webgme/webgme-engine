@@ -1213,4 +1213,57 @@ describe('set core', function () {
         core.delMember(setOwner, 's', '/M');
         expect(core.getRegistry(setOwner, setModKey)).to.equal(modCount + 1);
     });
+    describe('addMember of a member already in the set', function () {
+        function hashOf() {
+            return core.persist(root).rootHash;
+        }
+
+        it('keeps an own member entry (no base) — same hash, attributes kept', function () {
+            var setNode = core.createNode({parent: root}),
+                member = core.createNode({parent: root}),
+                memberPath = core.getPath(member),
+                before;
+
+            core.createSet(setNode, 'set');
+            core.addMember(setNode, 'set', member);
+            core.setMemberAttribute(setNode, 'set', memberPath, 'max', 1);
+            before = hashOf();
+
+            core.addMember(setNode, 'set', member);
+
+            expect(hashOf()).to.equal(before);
+            expect(core.getMemberAttribute(setNode, 'set', memberPath, 'max')).to.equal(1);
+        });
+
+        it('keeps an own member entry the base does not have — same hash', function () {
+            var setType = core.createNode({parent: root}),
+                setInstance = core.createNode({parent: root, base: setType}),
+                member = core.createNode({parent: root}),
+                before;
+
+            core.createSet(setType, 'set');
+            core.addMember(setInstance, 'set', member);
+            before = hashOf();
+
+            core.addMember(setInstance, 'set', member);
+
+            expect(hashOf()).to.equal(before);
+            expect(core.getMemberPaths(setInstance, 'set')).to.deep.equal([core.getPath(member)]);
+        });
+
+        it('still overrides an inherited member', function () {
+            var setType = core.createNode({parent: root}),
+                setInstance = core.createNode({parent: root, base: setType}),
+                member = core.createNode({parent: root}),
+                memberPath = core.getPath(member);
+
+            core.createSet(setType, 'set');
+            core.addMember(setType, 'set', member);
+            expect(core.isFullyOverriddenMember(setInstance, 'set', memberPath)).to.equal(false);
+
+            core.addMember(setInstance, 'set', member);
+
+            expect(core.isFullyOverriddenMember(setInstance, 'set', memberPath)).to.equal(true);
+        });
+    });
 });
