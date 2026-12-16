@@ -702,7 +702,7 @@ describe('coretype', function () {
         expect(core.isValidNewBase(node, instance)).to.equal(false);
     });
 
-    it('setBase should remove children that are not defined in common ancestor', function () {
+    it('setBase should keep the children created in the node', function () {
         var newBase = core.createNode({parent: root}),
             node = core.createNode({parent: root});
 
@@ -710,25 +710,55 @@ describe('coretype', function () {
         core.createNode({parent: node, relid: 'b'});
 
         core.setBase(node, newBase);
-        expect(core.getChildrenRelids(node)).to.have.members(['a']);
+        expect(core.getChildrenRelids(node)).to.have.members(['a', 'b']);
     });
 
-    it('setBase should remove children(data) that are colliding and NOT defined in common ancestor', function (done) {
+    it('setBase should move a child created in the node when the new base has a child at its relid', function (done) {
         var newBase = core.createNode({parent: root, relid: 'b'}),
             node = core.createNode({parent: root, relid: 'n'}),
             cBase = core.createNode({parent: newBase, relid: 'a'}),
-            cNode = core.createNode({parent: node, relid: 'a'});
+            cNode = core.createNode({parent: node, relid: 'a'}),
+            moved;
 
         core.setAttribute(cBase, 'name', 'cBase');
         core.setAttribute(cNode, 'name', 'cNode');
 
-        core.setBase(node, newBase);
-        expect(core.getChildrenRelids(node)).to.have.members(['a']);
+        moved = core.setBase(node, newBase);
+        expect(moved).to.have.length(1);
+        expect(moved[0].relid).to.equal('a');
+        expect(moved[0].path).to.equal('/n/a');
+        expect(core.getRelid(moved[0].node)).to.not.equal('a');
+        expect(core.getAttribute(moved[0].node, 'name')).to.eql('cNode');
+        expect(core.getChildrenRelids(node)).to.have.members(['a', core.getRelid(moved[0].node)]);
 
         TASYNC.call(function (child) {
             expect(core.getPath(child)).to.equal('/n/a');
             expect(core.getAttribute(child, 'name')).to.eql('cBase');
             done();
+        }, core.loadByPath(root, '/n/a'));
+    });
+
+    it('setBase should remove children(data) that are colliding and NOT defined in common ancestor', function (done) {
+        var oldBase = core.createNode({parent: root, relid: 'o'}),
+            newBase = core.createNode({parent: root, relid: 'b'}),
+            node = core.createNode({parent: root, relid: 'n', base: oldBase}),
+            cOld = core.createNode({parent: oldBase, relid: 'a'}),
+            cBase = core.createNode({parent: newBase, relid: 'a'});
+
+        core.setAttribute(cOld, 'name', 'cOld');
+        core.setAttribute(cBase, 'name', 'cBase');
+
+        TASYNC.call(function (image) {
+            core.setAttribute(image, 'name', 'cNode');
+            core.setBase(node, newBase);
+            expect(core.getChildrenRelids(node)).to.have.members(['a']);
+            expect(core.getOwnChildrenRelids(node)).to.have.members([]);
+
+            TASYNC.call(function (child) {
+                expect(core.getPath(child)).to.equal('/n/a');
+                expect(core.getAttribute(child, 'name')).to.eql('cBase');
+                done();
+            }, core.loadByPath(root, '/n/a'));
         }, core.loadByPath(root, '/n/a'));
     });
 

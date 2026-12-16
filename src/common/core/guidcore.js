@@ -138,6 +138,28 @@ define([
 
             return node;
         };
+
+        // A child that gets a new relid at setBase keeps its GUID.
+        this.setBase = function (node, base) {
+            var relids = base ? innerCore.getChildrenMovedByNewBase(node, base) : [],
+                guids = {},
+                moved,
+                i;
+
+            for (i = 0; i < relids.length; i += 1) {
+                if (innerCore.childLoaded(node, relids[i])) {
+                    guids[relids[i]] = self.getGuid(innerCore.getChild(node, relids[i]));
+                }
+            }
+
+            moved = innerCore.setBase(node, base);
+
+            for (i = 0; i < moved.length; i += 1) {
+                setDataGuid(moved[i].node, guids[moved[i].relid]);
+            }
+
+            return moved;
+        };
         //</editor-fold>
 
         //<editor-fold=Added Methods>
