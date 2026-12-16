@@ -8,6 +8,12 @@
 define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYNC) {
     'use strict';
 
+    // [ms] traverse works at most this long before it lets other events run
+    var MAX_BLOCKING_TIME = 10,
+        letOthersRun = typeof setImmediate === 'function' ? setImmediate : function (fn) {
+            setTimeout(fn, 0);
+        };
+
     var CoreTreeLoader = function (innerCore, options) {
         ASSERT(typeof options === 'object');
         ASSERT(typeof options.globConf === 'object');
@@ -73,11 +79,12 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                 error = null,
                 projectRoot = self.getRoot(root),
                 visitQueue = [],
-                isLoading = false,
+                lastYield = Date.now(),
+                isProceeding = false,
                 isScheduled = false,
                 isFinished = false,
                 addToQueue,
-                scheduleLoadNext,
+                schedule,
                 loadByPath = TASYNC.unwrap(self.loadByPath),
                 extendLoadQueue = function (node) {
                     var keys = self.getChildrenPaths(node),
@@ -96,7 +103,7 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                     if (error && options.stopOnError) {
                         loadQueue = [];
                     }
-                    scheduleLoadNext();
+                    schedule();
                 },
                 nodeLoaded = function (err, node) {
                     error = error || err;
@@ -111,8 +118,7 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                     }
                 },
                 loadNode = function (path) {
-                    var loading = {isLoaded: false, err: null, node: null},
-                        first;
+                    var loading = {isLoaded: false, err: null, node: null};
 
                     // Nodes are visited in the order their loading started, whichever arrives first.
                     visitQueue.push(loading);
@@ -120,33 +126,58 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                         loading.isLoaded = true;
                         loading.err = err;
                         loading.node = node;
-                        while (visitQueue.length > 0 && visitQueue[0].isLoaded) {
-                            first = visitQueue.shift();
-                            nodeLoaded(first.err, first.node);
-                        }
+                        schedule();
                     });
                 },
-                loadNext = function () {
-                    isScheduled = false;
-                    isLoading = true;
-                    while (loadQueue.length > 0 && ongoingVisits < options.maxParallelLoad &&
-                        (!error || options.stopOnError === false)) {
-                        ongoingVisits += 1;
-                        loadNode(loadQueue.shift());
-                    }
-                    isLoading = false;
+                canVisit = function () {
+                    return visitQueue.length > 0 && visitQueue[0].isLoaded;
+                },
+                canLoad = function () {
+                    return loadQueue.length > 0 && ongoingVisits < options.maxParallelLoad &&
+                        (!error || options.stopOnError === false);
+                },
+                proceed = function () {
+                    var loading;
 
-                    if (loadQueue.length === 0 && ongoingVisits === 0 && !isFinished) {
-                        isFinished = true;
-                        callback(error);
+                    isScheduled = false;
+                    isProceeding = true;
+                    while (Date.now() - lastYield < MAX_BLOCKING_TIME && (canVisit() || canLoad())) {
+                        if (canVisit()) {
+                            loading = visitQueue.shift();
+                            nodeLoaded(loading.err, loading.node);
+                        } else {
+                            ongoingVisits += 1;
+                            loadNode(loadQueue.shift());
+                        }
+                    }
+                    isProceeding = false;
+
+                    if (loadQueue.length === 0 && ongoingVisits === 0) {
+                        if (!isFinished) {
+                            isFinished = true;
+                            callback(error);
+                        }
+                    } else if (canVisit() || canLoad()) {
+                        // Out of time.
+                        schedule();
                     }
                 };
 
-            scheduleLoadNext = function () {
-                // Never from inside a visit: the next load starts once the caller has returned.
-                if (!isLoading && !isScheduled) {
-                    isScheduled = true;
-                    Promise.resolve().then(loadNext);
+            schedule = function () {
+                if (isProceeding || isScheduled) {
+                    return;
+                }
+
+                isScheduled = true;
+                if (Date.now() - lastYield < MAX_BLOCKING_TIME) {
+                    // Never from inside a visit: it goes on once the caller has returned.
+                    Promise.resolve().then(proceed);
+                } else {
+                    // A client or a server has to answer its heartbeats while a large tree is traversed.
+                    letOthersRun(function () {
+                        lastYield = Date.now();
+                        proceed();
+                    });
                 }
             };
 
@@ -171,7 +202,7 @@ define(['common/core/CoreAssert', 'common/core/tasync'], function (ASSERT, TASYN
                 loadQueue.unshift(self.getPath(root));
             }
 
-            scheduleLoadNext();
+            schedule();
         }
 
         this.traverse = TASYNC.wrap(traverse);

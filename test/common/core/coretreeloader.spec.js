@@ -317,6 +317,38 @@ describe('tree loading functions', function () {
         hasReturned = true;
     });
 
+    it('should let other events run while it traverses', function (done) {
+        var turns = 0,
+            isTraversing = true,
+            countTurn = function () {
+                if (isTraversing) {
+                    turns += 1;
+                    setImmediate(countTurn);
+                }
+            };
+
+        setImmediate(countTurn);
+        // Every node is in memory and every visit finishes at once: nothing but traverse can give the turn.
+        core.loadSubTree(rootNode)
+            .then(function () {
+                turns = 0;
+                return core.traverse(rootNode, null, function (node, next) {
+                    var until = Date.now() + 2;
+
+                    while (Date.now() < until) {
+                        // the work of the visit
+                    }
+                    next();
+                });
+            })
+            .then(function () {
+                isTraversing = false;
+                // 118 visits of 2 ms.
+                expect(turns).to.be.above(9);
+            })
+            .nodeify(done);
+    });
+
     it('should traverse when the visits finish later and in another order', function (done) {
         var started = [],
             finished = [],
