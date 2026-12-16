@@ -1,13 +1,4 @@
 /*eslint-env node, mocha*/
-/**
- * What setBase does with the children of the node that have data of their own.
- *
- *   - a child the node created (the old base has no child at its relid) is kept; when the new
- *     base has a child at the same relid, the created child moves to a free relid (same GUID,
- *     its relations follow it);
- *   - the data of an inherited child is kept when the new base has that child from the same
- *     source (a common base of the old and the new base), and removed otherwise.
- */
 var testFixture = require('../../_globals.js');
 
 describe('core setBase and the children of the node', function () {

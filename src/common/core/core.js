@@ -1485,34 +1485,15 @@ define([
         };
 
         /**
-         * Sets the base node of the given node. The function doesn't touch the properties of the node and doesn't
-         * check the META rules, so it can cause META rule violations that needs to be corrected manually.
-         *
-         * The children of the node are settled against the new base:
-         * - A child that was created in the node is kept. If the new base has a child at its relid, the created
-         * child gets a new relid; its GUID stays the same and the relations of the node follow it.
-         * - What the node holds for a child it inherits (data, relations) is kept only if the new base has the same
-         * child from the same source, that is a base the old and the new base share. Otherwise it is removed.
-         *
-         * The function returns nothing. After it, the nodes that were loaded earlier and were bound to what the old
-         * base gave - the children the node inherits and what is below them, in the node and in every node that
-         * inherits from it - are not valid nodes any more: the functions of the Core throw for them until they are
-         * loaded again (from the root or from another valid node). No commit is needed for that. A child that got
-         * a new relid can be found among the children of the node by its GUID.
-         *
-         * A node whose base is a child that the node loses with its old base (or an inherited copy of such a child)
-         * has no valid base after the change. As every node without a valid base, it is not part of the model any
-         * more: loading it gives null, in the same session as after a commit. To keep such a node, give it another
-         * base before this change.
-         *
+         * Sets the base node of the given node. The function doesn't touch the properties of the node
+         * so it can cause META rule violations that needs to be corrected manually. The children created in the node
+         * are kept (one gets a new relid if the new base has a child at its relid). The inherited children of the
+         * node, and the nodes that depend on those, have to be loaded again if they were loaded before the change.
          * @param {module:Core~Node} node - the node in question.
          * @param {module:Core~Node|null} base - the new base.
          *
          * @throws {CoreIllegalArgumentError} If some of the parameters don't match the input criteria.
-         * @throws {CoreIllegalOperationError} If the context of the operation is not allowed. Also if a child created
-         * in the node would have to get a new relid and it cannot: the child itself or a node that holds an
-         * inherited copy of it is not loaded (the message names what to load), or an inherited copy of it has data
-         * or relations of its own. Nothing is changed in these cases.
+         * @throws {CoreIllegalOperationError} If the context of the operation is not allowed.
          * @throws {CoreInternalError} If some internal error took place inside the core layers.
          */
         this.setBase = function (node, base) {

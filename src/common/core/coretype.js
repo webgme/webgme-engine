@@ -1332,16 +1332,7 @@ define([
             return result;
         };
 
-        /**
-         * What setBase(node, base) does with the children of the node that have data of their own.
-         *   - A child the node created (the old base has no child at its relid) stays. When the new base
-         *     has a child at that relid, the created child has to move to another relid.
-         *   - The data of an inherited child stays when the new base has that child from the same source
-         *     (a common base of the old and the new base); otherwise it is removed.
-         * Nothing is done to the children when the node becomes an inherited child or has no parent.
-         *
-         * @returns {{remove: string[], move: string[]}} The relids of the children to remove and to move.
-         */
+        // The relids of the children with data that setBase(node, base) removes, and of those it moves.
         function getChildrenAffectedByNewBase(node, base) {
             var plan = {remove: [], move: []},
                 parent = self.getParent(node),
@@ -1382,10 +1373,7 @@ define([
             return typeof data === 'object' && data !== null;
         }
 
-        /**
-         * Whether the loaded node holds anything of its own. A node that was only loaded, or was saved
-         * after that, holds nothing but its hash.
-         */
+        // A node that was only loaded, or was saved after that, holds nothing but its hash.
         function hasContent(node) {
             var data = innerCore.normalize(node).data,
                 key;
@@ -1399,16 +1387,8 @@ define([
             return false;
         }
 
-        /**
-         * The inherited copies of the child [relid] of the node: the child at the same place in every
-         * instance of the node, in every copy of the node inside an instance of one of its containers,
-         * and in the instances of those. They are found from the base pointers kept in the overlays, so
-         * nothing is traversed; a copy can only be checked when the nodes on the way to it are loaded.
-         *
-         * @returns {{withData: string[], notLoaded: string[]}} The paths of the copies that hold something
-         * of their own (data, or a relation from or to them or to something inside them), and the paths of
-         * the nodes that have to be loaded before the rest can be checked.
-         */
+        // The paths of the inherited copies of the child that hold data or relations of their own,
+        // and of the nodes that have to be loaded before the rest can be checked.
         function getInheritedCopiesOfChild(node, relid) {
             var result = {withData: [], notLoaded: []},
                 root = self.getRoot(node),
@@ -1416,6 +1396,7 @@ define([
                 queue = [node],
                 paths,
                 holder,
+                ancestor,
                 relids,
                 prefix,
                 i,
@@ -1455,12 +1436,12 @@ define([
                     } else {
                         // Relations of the copy are in the overlays of the nodes above it.
                         prefix = CONSTANTS.PATH_SEP + relid;
-                        for (j = holder; j; j = innerCore.getParent(j)) {
-                            if (self.overlayQuery(j, prefix).length > 0) {
+                        for (ancestor = holder; ancestor; ancestor = innerCore.getParent(ancestor)) {
+                            if (self.overlayQuery(ancestor, prefix).length > 0) {
                                 result.withData.push(paths[i] + CONSTANTS.PATH_SEP + relid);
                                 break;
                             }
-                            prefix = CONSTANTS.PATH_SEP + innerCore.getRelid(j) + prefix;
+                            prefix = CONSTANTS.PATH_SEP + innerCore.getRelid(ancestor) + prefix;
                         }
                     }
 
@@ -1471,10 +1452,7 @@ define([
             return result;
         }
 
-        /**
-         * The loaded nodes below the node at the relids where the node has, or after setBase(node, base) will
-         * have, an inherited child. They are collected before the change: it takes some of them out of the tree.
-         */
+        // The loaded inherited children of the node (by its base and by the new one) and what is below them.
         function getLoadedNodesBoundToBases(node, base) {
             var relids = {},
                 oldBase = self.getBase(node),
@@ -1517,16 +1495,11 @@ define([
             return result;
         }
 
-        /**
-         * After the base of the node changed: the loaded nodes that were bound to what the old base gave are
-         * unbound (their base becomes unknown), so they are not valid nodes until they are loaded again -
-         * loading binds a node to its base. These are the given nodes (the inherited children of the node and
-         * what is below those) and every loaded node that reaches one of them through its bases or its parents.
-         * Only the nodes in memory are visited.
-         */
+        // The given nodes, and the loaded nodes that reach one of them through bases or parents, lose their
+        // base: they are not valid until they are loaded again.
         function unbindNodesOfOldBase(node, bound) {
             var nodePath = self.getPath(node),
-                known = new Map(),
+                staleByNode = new Map(),
                 stale = new Set(bound),
                 stack = [innerCore.normalize(innerCore.getRoot(node))],
                 keys,
@@ -1534,28 +1507,24 @@ define([
                 i;
 
             function isStale(obj) {
-                var result;
-
                 if (!obj) {
                     return false;
                 }
-                if (known.has(obj)) {
-                    return known.get(obj);
+                if (staleByNode.has(obj) === false) {
+                    staleByNode.set(obj, false);
+                    staleByNode.set(obj, isStale(obj.parent) === true || isStale(obj.base) === true);
                 }
-                known.set(obj, false);
-                result = isStale(obj.parent) || isStale(obj.base);
-                known.set(obj, result);
 
-                return result;
+                return staleByNode.get(obj);
             }
 
             for (i = 0; i < bound.length; i += 1) {
-                known.set(bound[i], true);
+                staleByNode.set(bound[i], true);
             }
 
             while (stack.length > 0) {
                 n = stack.pop();
-                if (isStale(n)) {
+                if (isStale(n) === true) {
                     stale.add(n);
                 }
                 keys = Object.keys(n.children || {});
@@ -1572,17 +1541,11 @@ define([
             });
         }
 
-        /**
-         * The relids of the children that setBase(node, base) would move to another relid.
-         */
         this.getChildrenMovedByNewBase = function (node, base) {
             return getChildrenAffectedByNewBase(node, base).move;
         };
 
-        /**
-         * @returns {object[]} The children that got a new relid: {relid, path, node}, with the old relid
-         * and path, and the node at its new place.
-         */
+        // Returns the children that got a new relid: {relid, path, node} with the old relid and path.
         this.setBase = function (node, base) {
             var moved = [],
                 boundNodes;
