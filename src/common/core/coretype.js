@@ -1527,7 +1527,7 @@ define([
         function unbindNodesOfOldBase(node, bound) {
             var nodePath = self.getPath(node),
                 known = new Map(),
-                stale = bound.slice(),
+                stale = new Set(bound),
                 stack = [innerCore.normalize(innerCore.getRoot(node))],
                 keys,
                 n,
@@ -1555,8 +1555,8 @@ define([
 
             while (stack.length > 0) {
                 n = stack.pop();
-                if (known.get(n) !== true && isStale(n)) {
-                    stale.push(n);
+                if (isStale(n)) {
+                    stale.add(n);
                 }
                 keys = Object.keys(n.children || {});
                 for (i = 0; i < keys.length; i += 1) {
@@ -1566,10 +1566,10 @@ define([
                 }
             }
 
-            for (i = 0; i < stale.length; i += 1) {
-                stale[i].base = undefined;
-                stale[i].unboundBy = nodePath;
-            }
+            stale.forEach(function (obj) {
+                obj.base = undefined;
+                obj.unboundBy = nodePath;
+            });
         }
 
         /**

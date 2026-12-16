@@ -567,6 +567,47 @@ describe('core setBase and the children of the node', function () {
                 })
                 .nodeify(done);
         });
+
+        // /W is an instance of /I/a, /X of /W and /Y of /X: whichever of them is loaded first.
+        function rejectsChainOfInstances(order) {
+            return function (done) {
+                var root;
+
+                buildMore()
+                    .then(function (root_) {
+                        root = root_;
+                        return load(root, '/I/a');
+                    })
+                    .then(function (a) {
+                        named(root, named(root, named(root, a, 'W', 'W'), 'X', 'X'), 'Y', 'Y');
+                        return reload(root);
+                    })
+                    .then(function (root_) {
+                        root = root_;
+                        // /M is loaded for the check of the inherited copies of /I/u.
+                        return Q.all(['/I', '/L', '/M'].concat(order).map(function (path) {
+                            return load(root, path);
+                        }));
+                    })
+                    .then(function (nodes) {
+                        core.setBase(nodes[0], nodes[1]);
+
+                        nodes.slice(3).forEach(function (node) {
+                            expect(function () {
+                                core.getAttribute(node, 'name');
+                            }).to.throw(/loaded before the base of \[\/I\] was changed: load it again/);
+                        });
+                    })
+                    .nodeify(done);
+            };
+        }
+
+        it('should reject every node of a chain of instances (loaded from the first on)',
+            rejectsChainOfInstances(['/W', '/X', '/Y']));
+        it('should reject every node of a chain of instances (loaded from the last on)',
+            rejectsChainOfInstances(['/Y', '/X', '/W']));
+        it('should reject every node of a chain of instances (loaded in a mixed order)',
+            rejectsChainOfInstances(['/X', '/Y', '/W']));
     });
 
     describe('inherited copies of a created child that has to move', function () {
