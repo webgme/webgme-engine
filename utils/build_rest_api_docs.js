@@ -12,7 +12,6 @@ var path = require('path');
 var fs = require('fs');
 var os = require('os');
 var childProcess = require('child_process');
-var url = require('url');
 var util = require('util');
 
 var execFileAsync = util.promisify(childProcess.execFile);
@@ -32,8 +31,11 @@ function buildRestApiDocs(ramlPath, indexHtmlPath) {
     var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webgme-rest-docs-'));
     var oasPath = path.join(tmpDir, 'openapi.json');
 
+    // webapi-parser reads file:///C:/... as C:\C:\... on Windows, a path relative to the cwd works on all.
+    var ramlUrl = 'file://' + path.relative(process.cwd(), ramlPath).split(path.sep).join('/');
+
     return wap.raml10
-        .parse(url.pathToFileURL(ramlPath).href)
+        .parse(ramlUrl)
         .then(function (model) {
             return wap.oas30.generateString(model);
         })
