@@ -442,6 +442,30 @@ define([
         };
 
         /**
+         * Checks if the node is inside the container, that is the container is the node itself or
+         * one of its parents. Only containment is checked: a child that an instance inherits is inside
+         * the instance and not inside the prototype.
+         * @param {module:Core~Node} node - the node in question.
+         * @param {module:Core~Node|string} containerNodeOrPath - a potential container node (or its path) of the node
+         *
+         * @return {bool} Returns true if the container is on the containment chain of node.
+         * A node is considered to be inside of itself here.
+         *
+         * @throws {CoreIllegalArgumentError} If some of the parameters don't match the input criteria.
+         * @throws {CoreInternalError} If some internal error took place inside the core layers.
+         */
+        this.isInside = function (node, containerNodeOrPath) {
+            ensureNode(node, 'node');
+            if (typeof containerNodeOrPath === 'string') {
+                ensurePath(containerNodeOrPath, 'containerNodeOrPath');
+            } else {
+                ensureNode(containerNodeOrPath, 'containerNodeOrPath');
+            }
+
+            return core.isInside(node, containerNodeOrPath);
+        };
+
+        /**
          * Returns the parent-relative identifier of the node.
          * @param {module:Core~Node} node - the node in question.
          *

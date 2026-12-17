@@ -290,6 +290,19 @@
  */
 
 /**
+ * @description Checks if the node is inside the node at container Id, that is the container is the node itself
+ * or one of its parents. Only containment is checked: a child that an instance inherits is inside the instance
+ * and not inside the prototype.
+ * @function isInside
+ * @memberOf GMENode
+ * @instance
+ * @param {string} containerId - Id to the container node we want to check.
+ *
+ * @return {bool} Returns true if the container is on the containment chain of node. A node is considered to be
+ * inside of itself here.
+ */
+
+/**
  * @description Checks if the node is an instance of the node at base Id.
  * @function isInstanceOf
  * @memberOf GMENode

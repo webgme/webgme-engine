@@ -62,6 +62,10 @@ define([], function () {
         })));
     };
 
+    GMENode.prototype.isInside = function (containerId) {
+        return this._state.core.isInside(this._state.nodes[this._id].node, containerId);
+    };
+
     GMENode.prototype.getChildrenIds = function () {
         return this._state.core.getChildrenPaths(this._state.nodes[this._id].node);
     };

@@ -587,6 +587,14 @@ define([
             return false;
         };
 
+        this.isInside = function (node, containerNodeOrPath) {
+            var containerPath = typeof containerNodeOrPath === 'string' ?
+                    containerNodeOrPath : self.getPath(containerNodeOrPath),
+                path = self.getPath(node);
+
+            return path === containerPath || path.indexOf(containerPath + CONSTANTS.PATH_SEP) === 0;
+        };
+
         this.createRoot = function () {
             var root = {
                 parent: null,
