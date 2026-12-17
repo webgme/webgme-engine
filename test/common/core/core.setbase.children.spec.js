@@ -576,6 +576,68 @@ describe('core setBase and the children of the node', function () {
                 .nodeify(done);
         });
 
+        it('should not give a relid that goes with the old base to a child that moves or is created', function (done) {
+            var RANDOM = testFixture.requirejs('common/util/random'),
+                generateRelid = RANDOM.generateRelid,
+                paths = ['/I/a', '/M/a', '/V'],
+                root;
+
+            function loadAll(from) {
+                return Q.all(paths.map(function (path) {
+                    return load(from, path);
+                }));
+            }
+
+            // /V is an instance of /M/a, the copy of /I/a in /M: /L has no child a.
+            buildMore()
+                .then(function (root_) {
+                    root = root_;
+                    return load(root, '/M/a');
+                })
+                .then(function (a) {
+                    named(root, a, 'V', 'V');
+                    return reload(root);
+                })
+                .then(function (root_) {
+                    root = root_;
+                    return Q.all(['/I', '/L', '/M', '/F'].map(function (path) {
+                        return load(root, path);
+                    }));
+                })
+                .then(function (nodes) {
+                    var created;
+
+                    // The generator gives [a] when it may; left alone it does that by chance.
+                    RANDOM.generateRelid = function (takenRelids, minimalLength) {
+                        if (Object.hasOwn(takenRelids, 'a') || minimalLength > 1) {
+                            return generateRelid(takenRelids, minimalLength);
+                        }
+                        return 'a';
+                    };
+                    try {
+                        core.setBase(nodes[0], nodes[1]);
+                        created = core.createNode({parent: nodes[0], base: nodes[3]});
+                    } finally {
+                        RANDOM.generateRelid = generateRelid;
+                    }
+
+                    expect(core.getRelid(created)).to.not.equal('a');
+                    expect(core.getChildrenRelids(nodes[0])).to.not.include('a');
+                    return loadAll(root);
+                })
+                .then(function (again) {
+                    expect(again).to.deep.equal([null, null, null]);
+                    return reload(root);
+                })
+                .then(function (fresh) {
+                    return loadAll(fresh);
+                })
+                .then(function (afterCommit) {
+                    expect(afterCommit).to.deep.equal([null, null, null]);
+                })
+                .nodeify(done);
+        });
+
         // /W is an instance of /I/a, /X of /W and /Y of /X: whichever of them is loaded first.
         function rejectsChainOfInstances(order) {
             return function (done) {

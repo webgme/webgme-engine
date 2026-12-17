@@ -1332,9 +1332,10 @@ define([
             return result;
         };
 
-        // The relids of the children with data that setBase(node, base) removes, and of those it moves.
+        // The relids of the children with data that setBase(node, base) removes, and of those it moves;
+        // longestLost is the length of the longest relid the node loses with its old base.
         function getChildrenAffectedByNewBase(node, base) {
-            var plan = {remove: [], move: []},
+            var plan = {remove: [], move: [], longestLost: 0},
                 parent = self.getParent(node),
                 oldBase = self.getBase(node),
                 nodeChildren,
@@ -1352,6 +1353,14 @@ define([
             nodeChildren = self.getOwnChildrenRelids(node); // We're only interested in the children with data.
             oldBaseChildren = oldBase ? self.getChildrenRelids(oldBase, true) : {};
             baseChildren = self.getChildrenRelids(base, true);
+
+            for (relid in oldBaseChildren) {
+                // Do not account for old relids..
+                if (baseChildren[relid] !== true && relid.length < CONSTANTS.MAXIMUM_STARTING_RELID_LENGTH &&
+                    relid.length > plan.longestLost) {
+                    plan.longestLost = relid.length;
+                }
+            }
 
             for (i = 0; i < nodeChildren.length; i += 1) {
                 relid = nodeChildren[i];
@@ -1615,6 +1624,12 @@ define([
                 }
 
                 node.base = base;
+
+                // New children get relids longer than the lost ones: what still refers to a lost child (or to
+                // its copy in an instance) must not refer to a child that is moved or created later.
+                if (plan.longestLost >= minRelidLength && plan.longestLost > 0) {
+                    innerCore.setProperty(node, CONSTANTS.MINIMAL_RELID_LENGTH_PROPERTY, plan.longestLost + 1);
+                }
 
                 // Every relid of the node and of the new base is taken, so each of these gets a new one.
                 for (i = 0; i < children.length; i += 1) {
