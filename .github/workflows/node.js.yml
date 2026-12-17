@@ -3,85 +3,113 @@
 
 name: Run Tests
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 jobs:
   lint:
     name: testing
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         node: [22, 24]
-        mongodb-version: [8]
-        python-version: ['3.12']
-        redis-version: [6]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           submodules: true
-      - name: Use Node.js {{ matrix.node }}
+      - name: Use Node.js ${{ matrix.node }}
         uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Start MongoDB ${{ matrix.mongodb-version }}
-        uses: supercharge/mongodb-github-action@1.12.1
-        with:
-          mongodb-version: ${{ matrix.mongodb-version }}
-      - name: Start Redis ${{ matrix.redis-version }}
-        uses: supercharge/redis-github-action@1.8.1
-        with:
-          redis-version: ${{ matrix.redis-version }}
-      - name: Chrome
-        uses: browser-actions/setup-chrome@latest
+          cache: npm
       - name: node version
         run: node --version
+      # The same MongoDB and Redis as for local runs, see docker-compose.test.yml.
+      - name: Start MongoDB and Redis
+        run: |
+          # Docker Hub refuses pulls at times (429 Too Many Requests), so retry and then try its mirrors.
+          pull() {
+            for registry in docker.io/library mirror.gcr.io/library public.ecr.aws/docker/library; do
+              for attempt in 1 2 3; do
+                if docker pull --quiet "$registry/$1"; then
+                  docker tag "$registry/$1" "$1"
+                  return 0
+                fi
+                sleep 10
+              done
+            done
+            return 1
+          }
+          for image in $(docker compose -f docker-compose.test.yml config --images); do
+            pull "$image"
+          done
+          npm run test:deps
       - name: NPM install
-        run: npm install 
+        id: install
+        run: npm ci
       - name: ESLint Check
         run: npm run lint
+      # Every test step runs even if an earlier one failed, so one run shows all the failures.
       - name: Mocha addon test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/addon
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/addon
       - name: Mocha bin test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/bin
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/bin
       - name: Mocha client test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/client
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/client
       - name: Mocha common test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit ./test/common
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha ./test/common
       - name: Mocha common/blob test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/common/blob
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/common/blob
       - name: Mocha common/core test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/common/core
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/common/core
       - name: Mocha common/executor test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/common/executor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/common/executor
       - name: Mocha common/storage test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/common/storage
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/common/storage
       - name: Mocha common/util test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/common/util
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/common/util
       - name: Mocha config test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/config
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/config
       - name: Mocha issue test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/issue
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/issue
       - name: Mocha plugin test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/plugin
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/plugin
       - name: Mocha seeds test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/seeds
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/seeds
       - name: Mocha server root test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit ./test/server
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha ./test/server
       - name: Mocha server/api test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/server/api
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/server/api
       - name: Mocha server/middleware test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/server/middleware
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/server/middleware
       - name: Mocha server/storage test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/server/storage
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/server/storage
       - name: Mocha server/util test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/server/util
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/server/util
       - name: Mocha server/webhooks test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/server/webhooks
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/server/webhooks
       - name: Mocha server/worker test
-        run: node ./node_modules/mocha/bin/mocha --timeout 10000 --exit --recursive ./test/server/worker
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: node ./node_modules/mocha/bin/mocha --recursive ./test/server/worker

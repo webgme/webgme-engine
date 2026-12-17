@@ -5,7 +5,7 @@
 #   npm test
 #   docker compose -f docker-compose.test.yml down -v
 #
-# Matches CI versions (.github/workflows/node.js.yml): MongoDB 8, Redis 6.
+# CI (.github/workflows/node.js.yml) starts the same services from this file.
 # Tests read mongodb://127.0.0.1:27017/webgme_tests and redis://127.0.0.1:6379.
 
 services:
