@@ -14,9 +14,7 @@ describe('ExampleRestRouter', function () {
         agent = testFixture.superagent.agent(),
         expect = testFixture.expect;
 
-    describe.skip('handles project', function () {
-        // FIXME: somehow the ordering of the test in this file matters...
-
+    describe('handles project', function () {
         let server = null;
         let storage = null;
         let gmeAuth = null;
@@ -56,11 +54,14 @@ describe('ExampleRestRouter', function () {
         });
 
         after(function (done) {
-            if (server) {
-                server.stop(done);
-            } else {
-                done();
-            }
+            Q.ninvoke(server, 'stop')
+                .then(function () {
+                    return Q.allDone([
+                        storage.closeDatabase(),
+                        gmeAuth.unload()
+                    ]);
+                })
+                .nodeify(done);
         });
 
         it('should return 404 for ExampleRestRouter/updateExample/unknownProjectId', function (done) {
