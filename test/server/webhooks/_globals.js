@@ -7,7 +7,7 @@
 // Testfixture from when webhooks were in a its own repo.
 
 var exports = {},
-    EXPRESS_SERVER_PORT = 42025,
+    EXPRESS_SERVER_PORT = 24025,
     gmeFixture = require('../../_globals.js'),
     redis = require('redis'),
     Q = require('q'),

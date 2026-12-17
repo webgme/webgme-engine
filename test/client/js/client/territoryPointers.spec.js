@@ -139,7 +139,7 @@ describe('client territory pointer patterns', function () {
     }
 
     before(function (done) {
-        var port = 42126,
+        var port = 24126,
             seedStorage;
 
         this.timeout(15000);
