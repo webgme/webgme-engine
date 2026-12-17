@@ -25,6 +25,10 @@ process.env.NODE_ENV = (process.env.NODE_ENV && process.env.NODE_ENV.indexOf('te
 // Enhanced error logging for test crashes
 if (!process.listeners('uncaughtException').length) {
     process.on('uncaughtException', function (err) {
+        // Mocha fails the running test with the error and goes on with the rest.
+        if (process.listeners('uncaughtException').length > 1) {
+            return;
+        }
         console.error('\n[test/_globals.js] UNCAUGHT EXCEPTION:');
         console.error(err);
         if (err.stack) {

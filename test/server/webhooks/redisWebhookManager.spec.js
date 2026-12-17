@@ -3,7 +3,7 @@
  * @author kecso / https://github.com/kecso
  */
 var testFixture = require('./_globals');
-describe.skip('redisWebhookManager', function () {
+describe('redisWebhookManager', function () {
     'use strict';
 
     var eventGenerator = new testFixture.EventGenerator(),
@@ -36,7 +36,7 @@ describe.skip('redisWebhookManager', function () {
         managerProc = childProcess.fork(path.join(__dirname, '../../../src/server/webhooks/redisWebhookManager.js'),
             [mongoUri], { stdio: 'pipe' });
 
-        managerProc.stdout.on('data', () => {
+        managerProc.stdout.once('data', () => {
             atComplete();
         });
 
@@ -87,9 +87,10 @@ describe.skip('redisWebhookManager', function () {
             }
         }
 
-        managerProc.kill();
+        eventGenerator.stop();
         managerProc.on('exit', atClosed);
-        client.close(atClosed);
+        managerProc.kill();
+        client.close().then(atClosed, done);
     });
 
     it('should manage to get the event from redis and send it to the proper url', function (done) {

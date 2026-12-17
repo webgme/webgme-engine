@@ -2633,8 +2633,10 @@ describe('USER REST API', function () {
                 server.stop(done);
             });
 
-            beforeEach(function () {
+            // The token times are whole seconds, so the waits below are only exact from the start of one.
+            beforeEach(function (done) {
                 agent = superagent.agent();
+                setTimeout(done, 1000 - (Date.now() % 1000) + 50);
             });
 
             it('should return an access_token for admin for GET /api/v1/user/token and set a new in the header',

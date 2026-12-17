@@ -738,8 +738,7 @@ describe('set core', function () {
         expect(core.getCollectionNames(member)).to.deep.equal(['ptr']);
     });
 
-    // FIXME: This must be resolved
-    it.skip('should addMember twice with no duplication', function () {
+    it('should addMember twice with no duplication', function () {
         var setType = core.createNode({parent: root}),
             member = core.createNode({parent: root});
 

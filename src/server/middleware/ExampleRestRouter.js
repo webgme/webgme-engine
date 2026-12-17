@@ -11,7 +11,7 @@
 
 // http://expressjs.com/en/guide/routing.html
 var express = require('express'),
-    router = express.Router(),
+    router,
     Q = require('q');
 
 const WebsocketRouter = require('./websocket-router/WebsocketRouter');
@@ -43,6 +43,8 @@ function initialize(middlewareOpts) {
         safeStorage = middlewareOpts.safeStorage;
 
     websocket = middlewareOpts.webSocket;
+    // Every server gets its own router, as the routes use the storage of the server they were made for.
+    router = express.Router();
 
     logger.debug('initializing ...');
 
@@ -237,7 +239,9 @@ function doExampleUpdate(projectContext) {
 
 module.exports = {
     initialize: initialize,
-    router: router,
+    get router() {
+        return router;
+    },
     start: start,
     stop: stop
 };

@@ -7,7 +7,8 @@
 var path = require('path'),
     config = require('./config.default');
 
-config.server.port = 42024;
+// Test ports stay below the range the OS uses for outgoing connections (Linux: 32768-60999).
+config.server.port = 24024;
 
 config.mongo.uri = 'mongodb://127.0.0.1:27017/webgme_tests';
 
@@ -37,7 +38,7 @@ config.server.log = {
             colorize: true,
             timestamp: true,
             prettyPrint: true,
-            handleExceptions: true,
+            handleExceptions: false, // mocha reports them
             depth: 2
         }
     }]

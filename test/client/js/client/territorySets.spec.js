@@ -62,6 +62,24 @@ describe('client territory set patterns', function () {
         return d.promise;
     }
 
+    // A busy machine can need more than a fixed wait: waits on (at most 4 seconds) until the UIs have the
+    // paths that are expected next. It never ends a wait early, and the test checks the paths after it.
+    function settled(uis, expectedByUi, minimalWait) {
+        var deadline = Date.now() + minimalWait + 4000;
+
+        function isSettled() {
+            return uis.every(function (ui, index) {
+                return ui.getLoadedPaths().sort().join() === expectedByUi[index].slice().sort().join();
+            });
+        }
+
+        function wait() {
+            return isSettled() || Date.now() > deadline ? null : Q.delay(20).then(wait);
+        }
+
+        return Q.delay(minimalWait).then(wait);
+    }
+
     function eventMap(events) {
         var map = {load: [], update: [], unload: [], complete: false, incomplete: false},
             i;
@@ -141,7 +159,7 @@ describe('client territory set patterns', function () {
     }
 
     before(function (done) {
-        var port = 42125,
+        var port = 24125,
             seedStorage;
 
         this.timeout(15000);
@@ -827,7 +845,7 @@ describe('client territory set patterns', function () {
 
                 return Q.delay(15).then(function () {
                     raceClient.updateTerritory(ui.id, patternB);
-                    return Q.delay(150);
+                    return settled([ui], [[nodes.v2, nodes.m3, nodes.m4]], 150);
                 });
             })
             .then(function () {
@@ -839,7 +857,7 @@ describe('client territory set patterns', function () {
 
                 return Q.delay(15).then(function () {
                     raceClient.updateTerritory(ui.id, {});
-                    return Q.delay(150);
+                    return settled([ui], [[]], 150);
                 });
             })
             .then(function () {
@@ -903,7 +921,7 @@ describe('client territory set patterns', function () {
                 ]);
             })
             .then(function () {
-                return Q.delay(200);
+                return settled([ui], [[nodes.v1, nodes.m1, nodes.m2, nodes.p1, nodes.p2]], 200);
             })
             .then(function () {
                 var i,
@@ -1144,7 +1162,7 @@ describe('client territory set patterns', function () {
                 });
             })
             .then(function () {
-                return Q.delay(250);
+                return settled(uis, expectedByUi, 250);
             })
             .then(function () {
                 var i,

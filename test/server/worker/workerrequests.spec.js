@@ -184,19 +184,19 @@ describe('Worker Requests', function () {
             });
     });
 
-    // Skipping as timeouts can be act up on large test-suites
-    it.skip('should resume plugin execution when reconnected to server', function (done) {
+    // The timeouts leave room for a slow machine: the server has to be back before the first one.
+    it('should resume plugin execution when reconnected to server', function (done) {
         var config = testFixture.copy(gmeConfig),
             server,
             wr,
             error;
 
-        config.server.workerManager.disconnectTimeout = 2000;
+        config.server.workerManager.disconnectTimeout = 10000;
         config.socketIO.clientOptions.reconnection = true;
         server = WebGME.standaloneServer(config);
         wr = new WorkerRequests(logger, config);
 
-        this.timeout(10000);
+        this.timeout(30000);
 
         Q.ninvoke(server, 'start')
             .then(function () {
