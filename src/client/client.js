@@ -2391,6 +2391,10 @@ define([
                 message: data.userId + ': ' + data.notification.message
             };
 
+            if (typeof data.notification.url === 'string') {
+                notification.url = data.notification.url;
+            }
+
             logger.debug('project notification', data);
             self.dispatchEvent(CONSTANTS.NOTIFICATION, notification);
             self.dispatchEvent(CONSTANTS.PROJECT_NOTIFICATION, data);

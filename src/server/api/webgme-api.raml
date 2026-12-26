@@ -678,21 +678,22 @@ resourceTypes:
             
     /notification:
       post:
-        description: Sends one message to the clients that have the project open, or only those on branchName when it is given. The clients show it with the sender's user id. Requires <b>read</b> access for project.
+        description: Sends one message to the clients that have the project open, or only those on branchName when it is given. The clients show it with the sender's user id; with url it opens that address when clicked (http(s) or a path on this server). Requires <b>read</b> access for project.
         securedBy: [ basic, bearer ]
         body:
           application/json:
               example: |
                 {
-                    "message":"Lean checked commit #6e41041: all rules hold",
-                    "severity":"success",
+                    "message":"Commit 6e41041: evidence is ready",
+                    "severity":"info",
+                    "url":"/evidence/?project=guest%2Bproject&commit=%236e41041cf8e6cf3f81039c101b3adfc46ab703d4",
                     "branchName":"master"
                 }
         responses:
           204:
             description: Sent. Nothing tells whether any client received it.
           400:
-            description: message is not a string of 1 to 2000 characters, severity is not one of info, success, warning, error, or branchName is not a non-empty string.
+            description: message is not a string of 1 to 2000 characters, severity is not one of info, success, warning, error, url is not an http(s) address or a path, or branchName is not a non-empty string.
           403:
     /squash:
       put:

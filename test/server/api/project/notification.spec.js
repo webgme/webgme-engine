@@ -180,6 +180,32 @@ describe('PROJECT NOTIFICATION REST API', function () {
             .nodeify(done);
     });
 
+    it('should pass a link on', function (done) {
+        post({message: 'Commit 1234567: evidence is ready', url: '/evidence/?project=x'})
+            .then(function (res) {
+                expect(res.status).to.equal(204);
+                return settle();
+            })
+            .then(function () {
+                expect(received.master[0].notification).to.deep.equal({
+                    severity: 'info', message: 'Commit 1234567: evidence is ready', url: '/evidence/?project=x'
+                });
+            })
+            .nodeify(done);
+    });
+
+    it('should refuse a link that is not http(s) or a path on the server', function (done) {
+        Q.allDone(['javascript:alert(1)', 'data:text/html,x', '//elsewhere.org/x', 'evidence', 7]
+            .map(function (url) {
+                return post({message: 'x', url: url}).then(function () {
+                    throw new Error('should have failed: ' + url);
+                }, function (err) {
+                    expect(err.status).to.equal(400);
+                });
+            }))
+            .nodeify(done);
+    });
+
     it('should 403 for a project the user cannot read', function (done) {
         Q(superagent.post(server.getUrl() + '/api/projects/' + guestAccount + '/unknown/notification')
             .send({message: 'x'}))

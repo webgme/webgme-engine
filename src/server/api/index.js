@@ -22,7 +22,9 @@ var express = require('express'),
     CONSTANTS = webgme.requirejs('common/Constants');
 
 var NOTIFICATION_SEVERITIES = ['info', 'success', 'warning', 'error'],
-    NOTIFICATION_MAX_LENGTH = 2000;
+    NOTIFICATION_MAX_LENGTH = 2000,
+    // Opened when the notification is clicked: no javascript: or data: addresses.
+    NOTIFICATION_URL = /^(https?:\/\/|\/(?!\/))/i;
 
 
 /**
@@ -1927,6 +1929,12 @@ function createAPI(app, mountPath, middlewareOpts) {
             return next(new Error('severity must be one of ' + NOTIFICATION_SEVERITIES.join(', ')));
         }
 
+        if (body.url !== undefined && (typeof body.url !== 'string' || body.url.length > NOTIFICATION_MAX_LENGTH ||
+            !NOTIFICATION_URL.test(body.url))) {
+            res.status(400);
+            return next(new Error('url must be an http(s) address or a path on this server'));
+        }
+
         if (body.branchName !== undefined && (typeof body.branchName !== 'string' || body.branchName === '')) {
             res.status(400);
             return next(new Error('branchName must be a non-empty string'));
@@ -1958,7 +1966,8 @@ function createAPI(app, mountPath, middlewareOpts) {
                     projectId: projectId,
                     branchName: body.branchName,
                     userId: userId,
-                    notification: {severity: severity, message: body.message}
+                    notification: body.url === undefined ? {severity: severity, message: body.message} :
+                        {severity: severity, message: body.message, url: body.url}
                 }, branchNames);
                 res.sendStatus(204);
             })
