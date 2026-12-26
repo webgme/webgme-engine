@@ -676,6 +676,24 @@ resourceTypes:
             patchDesc: Requires <b>write</b> access for project.
             deleteDesc: Requires <b>write</b> access for project.
             
+    /notification:
+      post:
+        description: Sends one message to the clients that have the project open, or only those on branchName when it is given. The clients show it with the sender's user id. Requires <b>read</b> access for project.
+        securedBy: [ basic, bearer ]
+        body:
+          application/json:
+              example: |
+                {
+                    "message":"Lean checked commit #6e41041: all rules hold",
+                    "severity":"success",
+                    "branchName":"master"
+                }
+        responses:
+          204:
+            description: Sent. Nothing tells whether any client received it.
+          400:
+            description: message is not a string of 1 to 2000 characters, severity is not one of info, success, warning, error, or branchName is not a non-empty string.
+          403:
     /squash:
       put:
         description: Squash multi commits into a single one. Requires <b>write</b> access for project.

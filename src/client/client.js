@@ -1281,6 +1281,8 @@ define([
                                 self.dispatchAddOnNotification(eventData);
                             } else if (eventData.type === CONSTANTS.STORAGE.CLIENT_STATE_NOTIFICATION) {
                                 self.dispatchConnectedUsersChanged(eventData);
+                            } else if (eventData.type === CONSTANTS.STORAGE.PROJECT_NOTIFICATION) {
+                                self.dispatchProjectNotification(eventData);
                             } else {
                                 logger.error('Unknown notification type', eventData.type, eventData);
                             }
@@ -2380,6 +2382,18 @@ define([
                     }
                 );
             });
+        };
+
+        // Posted through POST /api/projects/:ownerId/:projectName/notification; the sender is shown with it.
+        this.dispatchProjectNotification = function (data) {
+            var notification = {
+                severity: data.notification.severity || 'info',
+                message: data.userId + ': ' + data.notification.message
+            };
+
+            logger.debug('project notification', data);
+            self.dispatchEvent(CONSTANTS.NOTIFICATION, notification);
+            self.dispatchEvent(CONSTANTS.PROJECT_NOTIFICATION, data);
         };
 
         this.dispatchAddOnNotification = function (data) {

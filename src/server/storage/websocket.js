@@ -1429,6 +1429,33 @@ function WebSocket(storage, mainLogger, gmeConfig, gmeAuth, workerManager) {
         }
     };
 
+    /**
+     * Sends a notification once to every socket that has one of the given branches open and, without
+     * data.branchName, also to those that watch the project. The editor joins the room of its branch only,
+     * so for the whole project the caller names all of its branches.
+     * @param {object} data - {projectId, branchName?, userId, notification: {severity, message}}
+     * @param {string[]} branchNames
+     */
+    this.sendProjectNotification = function (data, branchNames) {
+        var rooms = branchNames.map(function (branchName) {
+            return data.projectId + CONSTANTS.ROOM_DIVIDER + branchName;
+        });
+
+        if (typeof data.branchName !== 'string') {
+            rooms.push(data.projectId);
+        }
+
+        var emitter = webSocket.to(rooms);
+
+        emitter.emit(CONSTANTS.NOTIFICATION, {
+            type: CONSTANTS.PROJECT_NOTIFICATION,
+            projectId: data.projectId,
+            branchName: data.branchName,
+            userId: data.userId,
+            notification: data.notification,
+        });
+    };
+
     this.getStatus = function () {
         var sockets = webSocket.sockets.sockets,
             socketEntries =
