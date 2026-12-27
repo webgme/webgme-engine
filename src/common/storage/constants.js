@@ -157,6 +157,8 @@
         PLUGIN_NOTIFICATION: 'PLUGIN_NOTIFICATION',
         ADD_ON_NOTIFICATION: 'ADD_ON_NOTIFICATION',
         CLIENT_STATE_NOTIFICATION: 'CLIENT_STATE_NOTIFICATION',
+        // Sent through the REST API to the clients that have a project (or one of its branches) open.
+        PROJECT_NOTIFICATION: 'PROJECT_NOTIFICATION',
         // Additional sub types for plugin notification
         PLUGIN_NOTIFICATION_TYPE: {
             INITIATED: 'INITIATED',

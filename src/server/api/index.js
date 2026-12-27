@@ -21,6 +21,11 @@ var express = require('express'),
     BlobClientClass = webgme.requirejs('blob/BlobClient'),
     CONSTANTS = webgme.requirejs('common/Constants');
 
+var NOTIFICATION_SEVERITIES = ['info', 'success', 'warning', 'error'],
+    NOTIFICATION_MAX_LENGTH = 2000,
+    // Opened when the notification is clicked: no javascript: or data: addresses.
+    NOTIFICATION_URL = /^(https?:\/\/|\/(?!\/))/i;
+
 
 /**
  * Mounts the API functions to a given express app.
@@ -1903,6 +1908,72 @@ function createAPI(app, mountPath, middlewareOpts) {
     });
 
     // webHooks
+    // One message to the clients that have the project open, or only the given branch.
+    router.post('/projects/:ownerId/:projectName/notification', ensureAuthenticated, function (req, res, next) {
+        var projectId = StorageUtil.getProjectIdFromOwnerIdAndProjectName(req.params.ownerId, req.params.projectName),
+            userId = getUserId(req),
+            body = req.body || {},
+            severity = body.severity === undefined ? 'info' : body.severity,
+            projectAuthParams = {
+                entityType: authorizer.ENTITY_TYPES.PROJECT
+            };
+
+        if (typeof body.message !== 'string' || body.message.length === 0 ||
+            body.message.length > NOTIFICATION_MAX_LENGTH) {
+            res.status(400);
+            return next(new Error('message must be a string of 1 to ' + NOTIFICATION_MAX_LENGTH + ' characters'));
+        }
+
+        if (NOTIFICATION_SEVERITIES.indexOf(severity) === -1) {
+            res.status(400);
+            return next(new Error('severity must be one of ' + NOTIFICATION_SEVERITIES.join(', ')));
+        }
+
+        if (body.url !== undefined && (typeof body.url !== 'string' || body.url.length > NOTIFICATION_MAX_LENGTH ||
+            !NOTIFICATION_URL.test(body.url))) {
+            res.status(400);
+            return next(new Error('url must be an http(s) address or a path on this server'));
+        }
+
+        if (body.branchName !== undefined && (typeof body.branchName !== 'string' || body.branchName === '')) {
+            res.status(400);
+            return next(new Error('branchName must be a non-empty string'));
+        }
+
+        authorizer.getAccessRights(userId, projectId, projectAuthParams)
+            .then(function (projectAccess) {
+                if (!(projectAccess && projectAccess.read)) {
+                    res.status(403);
+                    throw new Error('Not authorized to read project [' + projectId + ']');
+                }
+
+                if (!middlewareOpts.webSocket) {
+                    res.status(503);
+                    throw new Error('No websocket server to send the notification through');
+                }
+
+                if (typeof body.branchName === 'string') {
+                    return [body.branchName];
+                }
+
+                return safeStorage.getBranches({projectId: projectId, username: userId})
+                    .then(function (branches) {
+                        return Object.keys(branches);
+                    });
+            })
+            .then(function (branchNames) {
+                middlewareOpts.webSocket.sendProjectNotification({
+                    projectId: projectId,
+                    branchName: body.branchName,
+                    userId: userId,
+                    notification: body.url === undefined ? {severity: severity, message: body.message} :
+                        {severity: severity, message: body.message, url: body.url}
+                }, branchNames);
+                res.sendStatus(204);
+            })
+            .catch(next);
+    });
+
     router.get('/projects/:ownerId/:projectName/hooks', ensureAuthenticated, function (req, res, next) {
         var projectId = StorageUtil.getProjectIdFromOwnerIdAndProjectName(req.params.ownerId, req.params.projectName),
             userId = getUserId(req),
